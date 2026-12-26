@@ -36,14 +36,13 @@ const LEAVE_MS = 200
 
 const ACTION_CLASS =
   'flex h-9 w-9 flex-shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition hover:bg-surface-muted'
-/** Secondary actions stay visible on touch screens, where there is no hover */
-const HOVER_ONLY_CLASS =
-  'pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-within:opacity-100'
 
 /**
  * TaskCard component
- * - Check to complete, pencil (or modal) to edit, page icon or double-click for notes
- * - Drag the card with a mouse, long-press it on touch, or use the grip with the keyboard
+ * - Check to complete, double-click for notes
+ * - Drag the card with a mouse, or long-press it on touch
+ * - The grip (keyboard dragging) and the notes, edit and delete icons show only in edit mode;
+ *   see .task-controls in index.css
  */
 export const TaskCard = memo(({
   task,
@@ -120,7 +119,7 @@ export const TaskCard = memo(({
     >
       <div className="task-row-content">
         <div
-          className={`task-card group flex items-center gap-2 rounded-lg border bg-surface py-2.5 pl-1.5 pr-2 transition-[border-color,box-shadow,opacity] ${
+          className={`task-card flex items-center gap-2 rounded-lg border bg-surface py-2.5 pl-1.5 pr-2 transition-[border-color,box-shadow,opacity] ${
             isDragging
               ? 'border-dashed border-primary/40 opacity-40'
               : 'border-border hover:border-tertiary hover:shadow-sm'
@@ -129,16 +128,20 @@ export const TaskCard = memo(({
           onMouseDown={listeners?.onMouseDown as React.MouseEventHandler | undefined}
           onTouchStart={listeners?.onTouchStart as React.TouchEventHandler | undefined}
         >
-          <button
-            ref={setActivatorNodeRef}
-            type="button"
-            {...attributes}
-            onKeyDown={listeners?.onKeyDown as React.KeyboardEventHandler | undefined}
-            className="flex h-9 w-6 flex-shrink-0 cursor-grab items-center justify-center rounded text-tertiary transition hover:text-foreground"
-            aria-label={`Move ${task.text}`}
-          >
-            <GripVertical className="h-4 w-4" strokeWidth={2} />
-          </button>
+          <div className="task-controls task-controls-start">
+            <div>
+              <button
+                ref={setActivatorNodeRef}
+                type="button"
+                {...attributes}
+                onKeyDown={listeners?.onKeyDown as React.KeyboardEventHandler | undefined}
+                className="flex h-9 w-6 flex-shrink-0 cursor-grab items-center justify-center rounded text-tertiary transition hover:text-foreground"
+                aria-label={`Move ${task.text}`}
+              >
+                <GripVertical className="h-4 w-4" strokeWidth={2} />
+              </button>
+            </div>
+          </div>
           <button
             type="button"
             onClick={handleComplete}
@@ -164,33 +167,35 @@ export const TaskCard = memo(({
               {badge}
             </span>
           )}
-          <div className="flex items-center">
-            {onNotesUpdate && (
+          <div className="task-controls">
+            <div>
+              {onNotesUpdate && (
+                <button
+                  type="button"
+                  onClick={() => setOpenModal('notes')}
+                  className={`${ACTION_CLASS} hover:text-primary`}
+                  aria-label={hasNotes ? 'View notes' : 'Add notes'}
+                >
+                  <FileText className="h-[18px] w-[18px]" strokeWidth={2} />
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setOpenModal('notes')}
-                className={`${ACTION_CLASS} hover:text-primary ${hasNotes ? '' : HOVER_ONLY_CLASS}`}
-                aria-label={hasNotes ? 'View notes' : 'Add notes'}
+                onClick={() => setOpenModal('update')}
+                className={`${ACTION_CLASS} hover:text-primary`}
+                aria-label="Update task"
               >
-                <FileText className="h-[18px] w-[18px]" strokeWidth={2} />
+                <Pencil className="h-[18px] w-[18px]" strokeWidth={2} />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setOpenModal('update')}
-              className={`${ACTION_CLASS} hover:text-primary ${HOVER_ONLY_CLASS}`}
-              aria-label="Update task"
-            >
-              <Pencil className="h-[18px] w-[18px]" strokeWidth={2} />
-            </button>
-            <button
-              type="button"
-              onClick={handleDelete}
-              className={`${ACTION_CLASS} hover:text-error ${HOVER_ONLY_CLASS}`}
-              aria-label="Delete task"
-            >
-              <Trash2 className="h-[18px] w-[18px]" strokeWidth={2} />
-            </button>
+              <button
+                type="button"
+                onClick={handleDelete}
+                className={`${ACTION_CLASS} hover:text-error`}
+                aria-label="Delete task"
+              >
+                <Trash2 className="h-[18px] w-[18px]" strokeWidth={2} />
+              </button>
+            </div>
           </div>
         </div>
       </div>
