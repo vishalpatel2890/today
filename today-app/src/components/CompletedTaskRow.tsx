@@ -2,6 +2,7 @@ import RotateCcw from 'lucide-react/dist/esm/icons/rotate-ccw'
 import FileText from 'lucide-react/dist/esm/icons/file-text'
 import { formatDistanceToNow, parseISO } from 'date-fns'
 import type { Task } from '../types'
+import { hasNotes as taskHasNotes } from '../lib/notes'
 
 interface CompletedTaskRowProps {
   task: Task
@@ -21,7 +22,7 @@ interface CompletedTaskRowProps {
  * Source: notes/sprint-artifacts/story-completed-tasks-view-1.md - Task 4
  */
 export const CompletedTaskRow = ({ task, onUncomplete, onViewNotes }: CompletedTaskRowProps) => {
-  const hasNotes = task.notes && task.notes.items && task.notes.items.length > 0
+  const hasNotes = taskHasNotes(task.notes)
 
   // Format completion time as relative (e.g., "2 hours ago")
   const completionTime = task.completedAt
