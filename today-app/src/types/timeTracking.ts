@@ -35,6 +35,12 @@ export interface ActiveSession {
   taskId: string
   taskName: string       // Snapshot of task name at tracking start
   startTime: string      // ISO 8601 timestamp
+  /** Id of the time entry this becomes, so stopping it on two devices saves it once */
+  entryId?: string
+  /** The server knows about this timer */
+  isSynced?: boolean
+  /** Started on another device or through the MCP server */
+  isFromElsewhere?: boolean
 }
 
 /**

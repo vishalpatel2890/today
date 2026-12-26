@@ -14,7 +14,8 @@ the app. The server stores no credentials.
 
 ### One-time setup in Supabase
 
-1. **SQL Editor**: run `supabase/migrations/20261226000000_create_active_timers.sql` (for the timer).
+1. **SQL Editor**: run the files in `supabase/migrations` in order. They create the table for the
+   running timer; without it, the app keeps timers on the device they were started on.
 2. **Authentication > URL Configuration**: the Site URL must be the app's address, without a slash at
    the end.
 3. **Authentication > OAuth Server**: turn it on, set the authorization path to `/oauth/consent`, and
@@ -45,8 +46,8 @@ one. An app you allow can read and change everything in your account.
 
 ### Limits
 
-- The app keeps a running timer on the device that started it, so the app and the MCP server can't see
-  each other's running timer. Saved time entries are shared.
+- The running timer is shared between devices and the MCP server. If two were started while a device was
+  offline, the earlier one is kept.
 - The desktop app's activity log never leaves that device, so it isn't available.
 - "Today" follows the time zone of the device that last opened the app while signed in.
 

@@ -60,7 +60,7 @@ export const registerTimeTools = (server: McpServer, store: Store, calendar: Cal
   server.registerTool('get_timer', {
     title: 'Get timer',
     description:
-      'The timer started with start_timer, if one is running. A timer started in the Today app is only known to that device and is not visible here.',
+      'The running timer, if there is one. It is shared with the Today app on all devices.',
     annotations: READS,
   }, async () => {
     const timer = await store.getTimer()
@@ -70,7 +70,7 @@ export const registerTimeTools = (server: McpServer, store: Store, calendar: Cal
   server.registerTool('start_timer', {
     title: 'Start timer',
     description:
-      'Start tracking time on a task. The running timer is not shown in the Today app; the time entry appears there once stop_timer saves it.',
+      'Start tracking time on a task. Only one timer can run at a time, including timers started in the Today app.',
     inputSchema: { task_id: trackedTaskId },
     annotations: ADDS,
   }, async ({ task_id }) => {
@@ -90,7 +90,7 @@ export const registerTimeTools = (server: McpServer, store: Store, calendar: Cal
 
   server.registerTool('stop_timer', {
     title: 'Stop timer',
-    description: 'Stop the running timer and save it as a time entry.',
+    description: 'Stop the running timer, wherever it was started, and save it as a time entry.',
     annotations: ADDS,
   }, async () => {
     const timer = await store.getTimer()

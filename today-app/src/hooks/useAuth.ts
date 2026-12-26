@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { supabase, getStoredUser } from '../lib/supabase'
 import type { User } from '@supabase/supabase-js'
-import { clearAllTimeEntries, clearActiveSession } from '../lib/timeTrackingDb'
+import { clearAllTimeEntries, discardActiveSession } from '../lib/timeTrackingDb'
 
 export type LinkingStatus = 'idle' | 'sending' | 'sent' | 'error'
 export type OtpStatus = 'idle' | 'verifying' | 'verified' | 'error'
@@ -105,7 +105,7 @@ export function useAuth() {
           }
           try {
             await clearAllTimeEntries()
-            await clearActiveSession()
+            await discardActiveSession()
           } catch (err) {
             console.error('[Today] Auth: Failed to clear time tracking data', err)
           }
