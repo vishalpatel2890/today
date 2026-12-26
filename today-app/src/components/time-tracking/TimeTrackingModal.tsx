@@ -19,6 +19,8 @@ interface TimeTrackingModalProps {
   onClose: () => void
   /** Shows a button that switches to time insights */
   onOpenInsights?: () => void
+  /** Called when a timer starts or stops, here or on another device, even while closed */
+  onTrackingChange?: (isTracking: boolean) => void
   tasks: Task[]
   /** User ID for syncing time entries (Epic 4) */
   userId: string | null
@@ -102,7 +104,7 @@ const ElapsedTimeDisplay = ({ startTime }: { startTime: string }) => {
  * Source: notes/sprint-artifacts/tech-spec-epic-1.md#AC2, AC3, AC6
  * Source: notes/sprint-artifacts/tech-spec-manual-time-entry.md
  */
-export const TimeTrackingModal = ({ isOpen, onClose, onOpenInsights, tasks, userId, onTimerConflict }: TimeTrackingModalProps) => {
+export const TimeTrackingModal = ({ isOpen, onClose, onOpenInsights, onTrackingChange, tasks, userId, onTimerConflict }: TimeTrackingModalProps) => {
   // Track mode state
   const [selectedTask, setSelectedTask] = useState<SelectedTask | null>(null)
   const [lastEntry, setLastEntry] = useState<TimeEntry | null>(null)
@@ -130,6 +132,10 @@ export const TimeTrackingModal = ({ isOpen, onClose, onOpenInsights, tasks, user
 
   const { activeSession, isTracking, isLoading, startTracking, stopTracking } =
     useTimeTracking(trackingOptions)
+
+  useEffect(() => {
+    onTrackingChange?.(isTracking)
+  }, [isTracking, onTrackingChange])
 
   // Derive modal state from tracking state and local state
   const [explicitState, setExplicitState] = useState<'feedback' | 'manual' | null>(null)

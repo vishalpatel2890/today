@@ -105,6 +105,28 @@ describe('TimeTrackingModal', () => {
       expect(screen.getByText('Time Tracking')).toBeInTheDocument()
     })
 
+    it('should report a running timer while closed', () => {
+      vi.mocked(useTimeTracking).mockReturnValue({
+        activeSession: { taskId: 'task-1', taskName: 'Test Task', startTime: new Date().toISOString() },
+        isTracking: true,
+        isLoading: false,
+        startTracking: vi.fn(),
+        stopTracking: vi.fn(),
+      })
+      const onTrackingChange = vi.fn()
+      render(
+        <TimeTrackingModal
+          isOpen={false}
+          onClose={vi.fn()}
+          onTrackingChange={onTrackingChange}
+          tasks={mockTasks}
+          userId="test-user"
+        />
+      )
+
+      expect(onTrackingChange).toHaveBeenCalledWith(true)
+    })
+
     it('should switch to insights from the header', async () => {
       const onOpenInsights = vi.fn()
       render(

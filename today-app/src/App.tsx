@@ -45,6 +45,7 @@ const AppContent = () => {
   const [isEditing, setIsEditing] = useState(false)
   const [isLinkModalOpen, setIsLinkModalOpen] = useState(false)
   const [isTimeTrackingOpen, setIsTimeTrackingOpen] = useState(false)
+  const [isTimerRunning, setIsTimerRunning] = useState(false)
   const [isInsightsModalOpen, setIsInsightsModalOpen] = useState(false)
   const [isCompletedModalOpen, setIsCompletedModalOpen] = useState(false)
   const { user, isLoading: isAuthLoading, isLinked, linkEmail, linkingStatus, linkingError, resetLinkingStatus, otpStatus, otpError, pendingEmail, verifyOtp, resendOtp, resetOtpStatus } = useAuth()
@@ -216,7 +217,7 @@ const AppContent = () => {
           <main className="pb-28 pt-4">{isHydrated && renderView()}</main>
         </TaskDndProvider>
       </div>
-      <TimeTrackingButton onClick={handleOpenTracking} />
+      <TimeTrackingButton isTracking={isTimerRunning} onClick={handleOpenTracking} />
       <EditModeToggle isEditing={isEditing} onToggle={() => setIsEditing(prev => !prev)} />
       {/* Toast notifications - AC-4.3.4: bottom-center, AC-4.3.7: stacked */}
       <ToastContainer />
@@ -225,6 +226,7 @@ const AppContent = () => {
         isOpen={isTimeTrackingOpen}
         onClose={() => setIsTimeTrackingOpen(false)}
         onOpenInsights={handleOpenInsights}
+        onTrackingChange={setIsTimerRunning}
         tasks={tasks}
         userId={user?.id ?? null}
         onTimerConflict={handleTimerConflict}
