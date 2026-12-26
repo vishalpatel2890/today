@@ -1,0 +1,230 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { parseISO, startOfDay, subDays } from 'date-fns'
+import { z } from 'zod'
+import { notesToText, parseNoteInput } from '../src/lib/notes'
+import { computeReorder } from '../src/lib/reorder'
+import type { TaskChanges } from '../src/lib/taskRows'
+import { getTaskView } from '../src/lib/taskView'
+import type { Task, TaskNotes } from '../src/types'
+import { taskDateSchema, toDay, toDeferredTo } from './dates'
+import { ADDS, CHANGES, DELETES, READS, reply } from './reply'
+import type { Store } from './store'
+
+const taskId = z.guid().describe('Task id, from list_tasks')
+const taskText = z.string().trim().min(1)
+const notesText = z
+  .string()
+  .describe('One item per line: "- bullet", "[ ] to do", "[x] done", a URL alone on its line, or plain text')
+
+const summarize = (task: Task) => ({
+  id: task.id,
+  text: task.text,
+  view: getTaskView(task),
+  date: task.deferredTo && toDay(task.deferredTo),
+  category: task.category,
+  completed_at: task.completedAt,
+  has_notes: !!task.notes?.items.length,
+})
+
+const describeInFull = (task: Task) => ({
+  ...summarize(task),
+  created_at: task.createdAt,
+  notes: task.notes && notesToText(task.notes),
+  checklist: (task.notes?.items ?? [])
+    .filter(item => item.type === 'checklist')
+    .map(item => ({ item_id: item.id, text: item.value, checked: !!item.checked })),
+})
+
+/** Empty notes are stored as no notes */
+const parseNotes = (text: string): TaskNotes | null => {
+  const notes = parseNoteInput(text.trim())
+  return notes.items.length > 0 ? notes : null
+}
+
+/** The list a task is displayed in; Deferred has one per category */
+const isInSameList = (a: Task) => (b: Task) =>
+  getTaskView(a) === getTaskView(b) && (getTaskView(a) !== 'deferred' || a.category === b.category)
+
+export const registerTaskTools = (server: McpServer, store: Store) => {
+  server.registerTool('list_tasks', {
+    title: 'List tasks',
+    description:
+      'List tasks in display order. Views: "today" (due today or overdue), "tomorrow", "deferred" (later or no date), "completed" (newest first), or "active" for the first three together.',
+    inputSchema: {
+      view: z.enum(['active', 'today', 'tomorrow', 'deferred', 'completed']).default('active'),
+      category: z.string().nullable().optional().describe('Only this category; null for tasks without one'),
+      search: z.string().optional().describe('Only tasks whose text or notes contain this'),
+      completed_within_days: z.number().int().min(0).default(14).describe('How far back "completed" goes'),
+      limit: z.number().int().min(1).max(500).default(100),
+    },
+    annotations: READS,
+  }, async ({ view, category, search, completed_within_days, limit }) => {
+    const needle = search?.toLowerCase()
+    const since = subDays(startOfDay(new Date()), completed_within_days)
+
+    const matches = (await store.listTasks()).filter(task => {
+      const taskView = getTaskView(task)
+      if (view === 'active' ? taskView === 'completed' : taskView !== view) return false
+      if (taskView === 'completed' && parseISO(task.completedAt!) < since) return false
+      if (category !== undefined && (task.category?.toLowerCase() ?? null) !== (category?.toLowerCase() ?? null)) return false
+      if (!needle) return true
+      return `${task.text}\n${task.notes ? notesToText(task.notes) : ''}`.toLowerCase().includes(needle)
+    })
+    if (view === 'completed') {
+      matches.sort((a, b) => Date.parse(b.completedAt!) - Date.parse(a.completedAt!))
+    }
+    return reply({ total: matches.length, tasks: matches.slice(0, limit).map(summarize) })
+  })
+
+  server.registerTool('get_task', {
+    title: 'Get task',
+    description: 'One task with its notes and the ids of its checklist items.',
+    inputSchema: { id: taskId },
+    annotations: READS,
+  }, async ({ id }) => reply(describeInFull(await store.getTask(id))))
+
+  server.registerTool('add_task', {
+    title: 'Add task',
+    description: 'Add a task. A category that does not exist yet is created.',
+    inputSchema: {
+      text: taskText,
+      date: taskDateSchema.default('today'),
+      category: z.string().trim().min(1).optional(),
+      notes: notesText.optional(),
+    },
+    annotations: ADDS,
+  }, async ({ text, date, category, notes }) =>
+    reply(describeInFull(await store.insertTask({
+      id: crypto.randomUUID(),
+      text,
+      createdAt: new Date().toISOString(),
+      deferredTo: toDeferredTo(date),
+      category: category ? (await store.ensureCategory(category)).name : null,
+      completedAt: null,
+      notes: notes ? parseNotes(notes) : null,
+    }))))
+
+  server.registerTool('update_task', {
+    title: 'Update task',
+    description:
+      'Change the text, date or category of a task; fields left out stay as they are. Changing the date moves the task between Today, Tomorrow and Deferred. A category that does not exist yet is created.',
+    inputSchema: {
+      id: taskId,
+      text: taskText.optional(),
+      date: taskDateSchema.optional(),
+      category: z.string().trim().min(1).nullable().optional().describe('null removes the category'),
+    },
+    annotations: CHANGES,
+  }, async ({ id, text, date, category }) => {
+    const changes: TaskChanges = {}
+    if (text !== undefined) changes.text = text
+    if (date !== undefined) changes.deferredTo = toDeferredTo(date)
+    if (category !== undefined) {
+      // Checked first, so a wrong id doesn't leave a new category behind
+      await store.getTask(id)
+      changes.category = category && (await store.ensureCategory(category)).name
+    }
+    if (Object.keys(changes).length === 0) throw new Error('Nothing to change: pass text, date or category')
+    return reply(describeInFull(await store.updateTask(id, changes)))
+  })
+
+  server.registerTool('complete_task', {
+    title: 'Complete task',
+    description: 'Mark a task as done.',
+    inputSchema: { id: taskId },
+    annotations: CHANGES,
+  }, async ({ id }) => {
+    const task = await store.getTask(id)
+    // Keep the original completion time
+    return reply(summarize(
+      task.completedAt ? task : await store.updateTask(id, { completedAt: new Date().toISOString() })
+    ))
+  })
+
+  server.registerTool('restore_task', {
+    title: 'Restore completed task',
+    description: 'Mark a completed task as not done. It returns to Today, or with keep_date to where it was.',
+    inputSchema: { id: taskId, keep_date: z.boolean().default(false) },
+    annotations: CHANGES,
+  }, async ({ id, keep_date }) => {
+    const task = await store.getTask(id)
+    if (!task.completedAt) throw new Error('This task is not completed')
+    return reply(summarize(await store.updateTask(id, {
+      completedAt: null,
+      ...(keep_date ? {} : { deferredTo: toDeferredTo('today') }),
+    })))
+  })
+
+  server.registerTool('delete_task', {
+    title: 'Delete task',
+    description:
+      'Permanently delete a task and its notes. Its time entries are kept. To mark a task as done, use complete_task instead.',
+    inputSchema: { id: taskId },
+    annotations: DELETES,
+  }, async ({ id }) => reply({ deleted: describeInFull(await store.deleteTask(id)) }))
+
+  server.registerTool('reorder_task', {
+    title: 'Reorder task',
+    description:
+      'Move a task to a position within its list: Today, Tomorrow, or its category in Deferred. Use update_task to move it to another list.',
+    inputSchema: { id: taskId, position: z.number().int().min(1).describe('1 is the top; too large means the bottom') },
+    annotations: CHANGES,
+  }, async ({ id, position }) => {
+    const tasks = await store.listTasks()
+    const task = tasks.find(t => t.id === id)
+    if (!task) throw new Error(`There is no task with id ${id}`)
+    if (task.completedAt) throw new Error('Completed tasks are ordered by completion time')
+
+    const list = tasks.filter(isInSameList(task))
+    const from = list.indexOf(task)
+    const to = Math.min(position, list.length) - 1
+    for (const change of computeReorder(list, from, to)) {
+      await store.updateTask(change.id, { sortOrder: change.sortOrder })
+    }
+    list.splice(to, 0, ...list.splice(from, 1))
+    return reply({ order: list.map(({ id, text }, index) => ({ position: index + 1, id, text })) })
+  })
+
+  server.registerTool('set_notes', {
+    title: 'Set task notes',
+    description:
+      'Replace all notes of a task. To add to them, read them with get_task first and send the complete text. An empty string removes them.',
+    inputSchema: { id: taskId, notes: notesText },
+    annotations: CHANGES,
+  }, async ({ id, notes }) => reply(describeInFull(await store.updateTask(id, { notes: parseNotes(notes) }))))
+
+  server.registerTool('check_item', {
+    title: 'Check or uncheck a checklist item',
+    description: 'Check or uncheck one checklist item in the notes of a task.',
+    inputSchema: {
+      id: taskId,
+      item_id: z.string().describe('From the checklist in get_task'),
+      checked: z.boolean().default(true),
+    },
+    annotations: CHANGES,
+  }, async ({ id, item_id, checked }) => {
+    const { notes } = await store.getTask(id)
+    if (!notes?.items.some(item => item.id === item_id && item.type === 'checklist')) {
+      throw new Error(`This task has no checklist item with id ${item_id}`)
+    }
+    return reply(describeInFull(await store.updateTask(id, {
+      notes: {
+        items: notes.items.map(item => (item.id === item_id ? { ...item, checked } : item)),
+        updatedAt: new Date().toISOString(),
+      },
+    })))
+  })
+
+  server.registerTool('list_categories', {
+    title: 'List categories',
+    description: 'All categories, including ones without tasks.',
+    annotations: READS,
+  }, async () => reply({ categories: await store.listCategories() }))
+
+  server.registerTool('add_category', {
+    title: 'Add category',
+    description: 'Create a category. Does nothing if it already exists.',
+    inputSchema: { name: z.string().trim().min(1) },
+    annotations: CHANGES,
+  }, async ({ name }) => reply(await store.ensureCategory(name)))
+}
