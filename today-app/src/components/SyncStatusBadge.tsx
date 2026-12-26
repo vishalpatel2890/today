@@ -1,9 +1,12 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import CloudOff from 'lucide-react/dist/esm/icons/cloud-off'
 import CloudUpload from 'lucide-react/dist/esm/icons/cloud-upload'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { useSyncQueue } from '../hooks/useSyncQueue'
 import { useToast } from '../contexts/ToastContext'
+
+/** Edits normally sync within this time; only show a count if they are really waiting */
+const PENDING_DELAY_MS = 2000
 
 interface SyncStatusBadgeProps {
   userId: string | null
@@ -28,7 +31,18 @@ export const SyncStatusBadge = ({ userId }: SyncStatusBadgeProps) => {
   const { isOnline, statusAnnouncement } = useOnlineStatus()
   const { pendingCount, isSyncing, lastSyncResult } = useSyncQueue(userId)
   const { addToast } = useToast()
-  const prevPendingRef = useRef<number>(pendingCount)
+  const [isWaiting, setIsWaiting] = useState(false)
+  const hasPending = pendingCount > 0
+
+  useEffect(() => {
+    if (!hasPending) return
+    const timer = setTimeout(() => setIsWaiting(true), PENDING_DELAY_MS)
+    return () => {
+      clearTimeout(timer)
+      setIsWaiting(false)
+    }
+  }, [hasPending])
+
   const prevSyncingRef = useRef<boolean>(isSyncing)
 
   // Show toast when sync completes successfully (AC-7.4.4)
@@ -45,7 +59,6 @@ export const SyncStatusBadge = ({ userId }: SyncStatusBadgeProps) => {
       }
     }
     prevSyncingRef.current = isSyncing
-    prevPendingRef.current = pendingCount
   }, [isSyncing, lastSyncResult, pendingCount, addToast])
 
   // Offline state (AC-7.4.1)
@@ -96,7 +109,7 @@ export const SyncStatusBadge = ({ userId }: SyncStatusBadgeProps) => {
   }
 
   // Pending changes state (AC-7.4.2)
-  if (pendingCount > 0) {
+  if (hasPending && isWaiting) {
     return (
       <>
         <div

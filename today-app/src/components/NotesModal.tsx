@@ -52,7 +52,9 @@ export const NotesModal = ({ task, isOpen, onClose, onSave }: NotesModalProps) =
         setNotesContent('')
       }
     }
-  }, [isOpen, task.notes])
+    // Only when opening: a background sync replaces `task`, which must not discard typing
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen])
 
   // Handle checkbox toggle in view mode (AC #4, #5)
   const handleCheckboxToggle = (itemId: string, checked: boolean) => {
@@ -137,9 +139,10 @@ export const NotesModal = ({ task, isOpen, onClose, onSave }: NotesModalProps) =
   return (
     <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/50 data-[state=open]:animate-fade-in" />
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 data-[state=open]:animate-fade-in" />
         <Dialog.Content
-          className="fixed left-0 right-0 z-50 w-full rounded-t-2xl bg-surface p-6 shadow-lg focus:outline-none data-[state=open]:animate-slide-up bottom-0 md:left-1/2 md:right-auto md:-translate-x-1/2 md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-lg md:rounded-lg"
+          className="fixed left-0 right-0 z-50 w-full rounded-t-2xl bg-surface p-6 shadow-lg focus:outline-none data-[state=open]:animate-slide-up bottom-0 md:left-1/2 md:right-auto md:-translate-x-1/2 md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-lg md:rounded-lg max-h-[90dvh] overflow-y-auto"
+          aria-describedby={undefined}
         >
           <div className="flex items-center justify-between mb-4">
             <Dialog.Title className="font-display text-lg font-semibold text-foreground">

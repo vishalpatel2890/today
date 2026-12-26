@@ -202,9 +202,6 @@ export async function startTracking(
     console.log(`[Electron/Activity] Started tracking for entry: ${timeEntryId}`)
   }
 
-  // Capture initial activity immediately
-  await pollActivity()
-
   // Start polling interval
   state.intervalId = setInterval(() => {
     pollActivity().catch((error) => {
@@ -213,6 +210,10 @@ export async function startTracking(
       }
     })
   }, POLL_INTERVAL_MS)
+
+  // Capture initial activity immediately. This runs after the interval is stored so that
+  // a stop during this first (slow) poll clears it instead of leaving it running forever.
+  await pollActivity()
 
   return { success: true }
 }

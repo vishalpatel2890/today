@@ -110,7 +110,7 @@ export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId }: TimeTracki
   const [isSaving, setIsSaving] = useState(false)
 
   // Epic 4: Use useTimeEntries for sync-aware entry saving
-  const { addEntry, syncEntries } = useTimeEntries()
+  const { addEntry } = useTimeEntries()
 
   // Memoize the options to prevent re-renders
   const trackingOptions = useMemo(
@@ -175,9 +175,25 @@ export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId }: TimeTracki
     return todayTasks
   }, [tasks, todayTasks, includeCompleted])
 
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const isStoppingRef = useRef(false)
+
+  /** Confirm the saved entry, then return to idle after 1.5 seconds per UX spec */
+  const showFeedback = useCallback((entry: TimeEntry) => {
+    setLastEntry(entry)
+    setExplicitState('feedback')
+    clearTimeout(feedbackTimerRef.current)
+    feedbackTimerRef.current = setTimeout(() => {
+      setExplicitState(null)
+      setLastEntry(null)
+    }, 1500)
+  }, [])
+
   // Reset state when modal closes
   useEffect(() => {
     if (!isOpen) {
+      // Otherwise it could close a form opened within the next 1.5 seconds
+      clearTimeout(feedbackTimerRef.current)
       setSelectedTask(null)
       setLastEntry(null)
       setExplicitState(null)
@@ -219,23 +235,18 @@ export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId }: TimeTracki
    * Saves time entry to IndexedDB, shows feedback for 1.5s, then resets to idle
    */
   const handleStop = useCallback(async () => {
+    // A second press while saving would record the session twice
+    if (isStoppingRef.current) return
+    isStoppingRef.current = true
     try {
       const entry = await stopTracking()
-      if (entry) {
-        // Show success feedback
-        setLastEntry(entry)
-        setExplicitState('feedback')
-
-        // Auto-dismiss after 1.5 seconds per UX spec
-        setTimeout(() => {
-          setExplicitState(null)
-          setLastEntry(null)
-        }, 1500)
-      }
+      if (entry) showFeedback(entry)
     } catch (error) {
       console.error('[Today] TimeTracking: Failed to stop tracking', error)
+    } finally {
+      isStoppingRef.current = false
     }
-  }, [stopTracking])
+  }, [stopTracking, showFeedback])
 
   /**
    * Open manual entry form
@@ -282,26 +293,9 @@ export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId }: TimeTracki
         date: manualDate,
       })
 
-      // Immediately sync to Supabase so insights can fetch it
-      // This ensures the entry appears in Time Insights right away
-      if (navigator.onLine) {
-        try {
-          await syncEntries()
-        } catch (syncError) {
-          // Non-blocking: entry is saved locally, will sync later
-          console.warn('[Today] TimeTracking: Sync failed, will retry later', syncError)
-        }
-      }
-
-      // Show success feedback
-      setLastEntry(entry)
-      setExplicitState('feedback')
-
-      // Auto-dismiss after 1.5 seconds
-      setTimeout(() => {
-        setExplicitState(null)
-        setLastEntry(null)
-      }, 1500)
+      // Saved locally and queued; insights include entries that haven't synced yet,
+      // so there is no need to keep the user waiting for the network
+      showFeedback(entry)
 
       if (import.meta.env.DEV) {
         console.log('[Today] TimeTracking: Manual entry saved', entry.id)
@@ -311,7 +305,7 @@ export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId }: TimeTracki
     } finally {
       setIsSaving(false)
     }
-  }, [manualTask, manualDuration, manualDate, userId, addEntry, syncEntries])
+  }, [manualTask, manualDuration, manualDate, userId, addEntry, showFeedback])
 
   // Handle keyboard shortcuts
   useEffect(() => {
@@ -366,7 +360,7 @@ export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId }: TimeTracki
     return (
       <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 bg-black/50 data-[state=open]:animate-fade-in" />
+          <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 data-[state=open]:animate-fade-in" />
           <Dialog.Content className="fixed left-0 right-0 z-50 w-full rounded-t-2xl bg-surface p-6 shadow-lg focus:outline-none data-[state=open]:animate-slide-up bottom-0 md:left-1/2 md:right-auto md:-translate-x-1/2 md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-[320px] md:rounded-lg">
             <div className="flex items-center justify-center py-8">
               <span className="text-muted-foreground">Loading...</span>
@@ -380,7 +374,7 @@ export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId }: TimeTracki
   return (
     <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/50 data-[state=open]:animate-fade-in" />
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 data-[state=open]:animate-fade-in" />
         <Dialog.Content
           ref={modalContentRef}
           className="fixed left-0 right-0 z-50 w-full rounded-t-2xl bg-surface p-6 shadow-lg focus:outline-none data-[state=open]:animate-slide-up bottom-0 md:left-1/2 md:right-auto md:-translate-x-1/2 md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-[320px] md:rounded-lg"

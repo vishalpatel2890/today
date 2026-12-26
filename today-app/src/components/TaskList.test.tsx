@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { TaskList } from './TaskList'
+import { TaskDndProvider } from './TaskDndProvider'
 import type { Task } from '../types'
 import { ToastProvider } from '../contexts/ToastContext'
 
@@ -64,6 +65,7 @@ describe('TaskList', () => {
 
       renderWithProviders(
         <TaskList
+          listId="today"
           tasks={tasks}
           categories={[]}
           onComplete={mockOnComplete}
@@ -119,6 +121,7 @@ describe('TaskList', () => {
 
       renderWithProviders(
         <TaskList
+          listId="today"
           tasks={tasks}
           categories={[]}
           onComplete={mockOnComplete}
@@ -138,132 +141,72 @@ describe('TaskList', () => {
   })
 
   describe('drag and drop', () => {
-    it('should make tasks draggable when onReorder is provided', () => {
-      const tasks = createMockTasks()
+    const ROW_HEIGHT = 60
 
-      renderWithProviders(
-        <TaskList
-          tasks={tasks}
-          categories={[]}
-          onComplete={mockOnComplete}
-          onDelete={mockOnDelete}
-          onUpdate={mockOnUpdate}
-          onCreateCategory={mockOnCreateCategory}
-          onReorder={mockOnReorder}
-        />
-      )
-
-      // Find task cards by their container divs with draggable attribute
-      const draggableElements = document.querySelectorAll('[draggable="true"]')
-      expect(draggableElements.length).toBe(3)
+    // jsdom has no layout: give each row a position so drops can be resolved
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const rows = [...document.querySelectorAll('[data-task-id]')]
+        const row = this.closest('[data-task-id]')
+        // Anything else is the drag overlay, which starts out on top of the third row
+        const top = (row ? rows.indexOf(row) : 2) * ROW_HEIGHT
+        return new DOMRect(0, top, 300, ROW_HEIGHT)
+      })
     })
 
-    it('should not make tasks draggable when onReorder is not provided', () => {
-      const tasks = createMockTasks()
-
-      renderWithProviders(
-        <TaskList
-          tasks={tasks}
-          categories={[]}
-          onComplete={mockOnComplete}
-          onDelete={mockOnDelete}
-          onUpdate={mockOnUpdate}
-          onCreateCategory={mockOnCreateCategory}
-        />
-      )
-
-      const draggableElements = document.querySelectorAll('[draggable="true"]')
-      expect(draggableElements.length).toBe(0)
+    afterEach(() => {
+      vi.restoreAllMocks()
     })
 
-    it('should call onReorder with correct position when dropping task', () => {
-      const tasks = createMockTasks()
-
+    const renderList = () =>
       renderWithProviders(
-        <TaskList
-          tasks={tasks}
-          categories={[]}
-          onComplete={mockOnComplete}
-          onDelete={mockOnDelete}
-          onUpdate={mockOnUpdate}
-          onCreateCategory={mockOnCreateCategory}
+        <TaskDndProvider
           onReorder={mockOnReorder}
-        />
+          onMoveToTab={vi.fn()}
+          onMoveToCategory={vi.fn()}
+        >
+          <TaskList
+            listId="today"
+            tasks={createMockTasks()}
+            categories={[]}
+            onComplete={mockOnComplete}
+            onDelete={mockOnDelete}
+            onUpdate={mockOnUpdate}
+            onCreateCategory={mockOnCreateCategory}
+          />
+        </TaskDndProvider>
       )
 
-      const draggableElements = document.querySelectorAll('[draggable="true"]')
-      const firstTask = draggableElements[0]
-      const secondTask = draggableElements[1]
+    it('should reorder when a card is dragged with the mouse', async () => {
+      renderList()
+      const third = screen.getByText('Third task')
 
-      // Simulate drag start on first task
-      fireEvent.dragStart(firstTask, {
-        dataTransfer: {
-          setData: vi.fn(),
-          effectAllowed: 'move',
-        },
-      })
+      fireEvent.mouseDown(third, { button: 0, clientX: 50, clientY: 150 })
+      fireEvent.mouseMove(document, { clientX: 50, clientY: 140 })
+      await screen.findAllByText('Third task').then(found => expect(found).toHaveLength(2))
+      fireEvent.mouseMove(document, { clientX: 50, clientY: 90 })
+      await new Promise(resolve => setTimeout(resolve, 50))
+      fireEvent.mouseUp(document, { clientX: 50, clientY: 90 })
 
-      // Simulate drag over second task
-      fireEvent.dragOver(secondTask, {
-        dataTransfer: {
-          dropEffect: 'move',
-        },
-        preventDefault: vi.fn(),
-      })
-
-      // Simulate drop on second task position
-      fireEvent.drop(secondTask, {
-        dataTransfer: {
-          getData: () => 'task-1',
-        },
-        preventDefault: vi.fn(),
-      })
-
-      // onReorder should be called with taskId and new sortOrder
-      expect(mockOnReorder).toHaveBeenCalled()
-      expect(mockOnReorder).toHaveBeenCalledWith('task-1', expect.any(Number))
+      await waitFor(() =>
+        expect(mockOnReorder).toHaveBeenCalledWith([{ id: 'task-3', sortOrder: 1500 }])
+      )
     })
-  })
 
-  describe('fractional indexing', () => {
-    it('should calculate midpoint sortOrder when moving between tasks', () => {
-      const tasks = createMockTasks()
+    it('should not start a drag from a plain click', () => {
+      renderList()
+      const first = screen.getByText('First task')
 
-      renderWithProviders(
-        <TaskList
-          tasks={tasks}
-          categories={[]}
-          onComplete={mockOnComplete}
-          onDelete={mockOnDelete}
-          onUpdate={mockOnUpdate}
-          onCreateCategory={mockOnCreateCategory}
-          onReorder={mockOnReorder}
-        />
-      )
+      fireEvent.mouseDown(first, { button: 0, clientX: 50, clientY: 30 })
+      fireEvent.mouseUp(document, { clientX: 50, clientY: 30 })
 
-      const draggableElements = document.querySelectorAll('[draggable="true"]')
-      const thirdTask = draggableElements[2]
-      const secondTaskPosition = draggableElements[1]
+      expect(screen.getAllByText('First task')).toHaveLength(1)
+      expect(mockOnReorder).not.toHaveBeenCalled()
+    })
 
-      // Drag third task to second position
-      fireEvent.dragStart(thirdTask, {
-        dataTransfer: {
-          setData: vi.fn(),
-          effectAllowed: 'move',
-        },
-      })
-
-      fireEvent.drop(secondTaskPosition, {
-        dataTransfer: {
-          getData: () => 'task-3',
-        },
-        preventDefault: vi.fn(),
-      })
-
-      // New sortOrder should be between first (1000) and second (2000) tasks
-      const [_, newSortOrder] = mockOnReorder.mock.calls[0]
-      expect(newSortOrder).toBeGreaterThan(1000)
-      expect(newSortOrder).toBeLessThan(2000)
+    it('should offer a labelled handle for keyboard users', () => {
+      renderList()
+      expect(screen.getByRole('button', { name: 'Move First task' })).toBeInTheDocument()
     })
   })
 })

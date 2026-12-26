@@ -7,11 +7,12 @@ import Plus from 'lucide-react/dist/esm/icons/plus'
 interface CategoryDropdownProps {
   categories: string[]
   selectedCategory: string | null
-  onSelect: (category: string) => void
+  onSelect: (category: string | null) => void
   onCreate: (name: string) => void
 }
 
 const CREATE_NEW_VALUE = '__create_new__'
+const NO_CATEGORY_VALUE = '__none__'
 
 export const CategoryDropdown = ({
   categories,
@@ -33,6 +34,8 @@ export const CategoryDropdown = ({
   const handleValueChange = (value: string) => {
     if (value === CREATE_NEW_VALUE) {
       setIsCreating(true)
+    } else if (value === NO_CATEGORY_VALUE) {
+      onSelect(null)
     } else {
       onSelect(value)
     }
@@ -67,7 +70,7 @@ export const CategoryDropdown = ({
   return (
     <div className="flex flex-col gap-2">
       <Select.Root
-        value={selectedCategory ?? undefined}
+        value={selectedCategory ?? ''}
         onValueChange={handleValueChange}
       >
         <Select.Trigger
@@ -87,6 +90,14 @@ export const CategoryDropdown = ({
             sideOffset={4}
           >
             <Select.Viewport className="max-h-60 p-1">
+              {selectedCategory && (
+                <Select.Item
+                  value={NO_CATEGORY_VALUE}
+                  className="flex cursor-pointer select-none items-center rounded-md px-3 py-2 text-sm text-muted-foreground outline-none hover:bg-surface-muted focus:bg-surface-muted"
+                >
+                  <Select.ItemText>No category</Select.ItemText>
+                </Select.Item>
+              )}
               {categories.map((category) => (
                 <Select.Item
                   key={category}
@@ -131,6 +142,14 @@ export const CategoryDropdown = ({
             className="flex-1 rounded-md border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20"
             autoComplete="off"
           />
+          <button
+            type="button"
+            onClick={handleCreateSubmit}
+            disabled={!newCategoryName.trim()}
+            className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-hover disabled:opacity-50"
+          >
+            Add
+          </button>
           <button
             type="button"
             onClick={handleCancelCreate}

@@ -97,39 +97,41 @@ export function useTimeInsights(userId: string | null, filters?: InsightFilters)
         setIsLoading(true)
         setError(null)
 
-        let userEntries: TimeEntry[]
+        // Show what is on this device right away
+        const cached = await getTimeEntriesByUserId(userId)
+        if (mounted && (cached.length > 0 || !navigator.onLine)) {
+          setEntries(cached)
+          setIsLoading(false)
+        }
+        if (!navigator.onLine) return
 
-        // Try Supabase first (source of truth with RLS)
-        if (navigator.onLine) {
-          try {
-            userEntries = await fetchTimeEntriesFromSupabase(userId)
-            if (import.meta.env.DEV) {
-              console.log('[Today] TimeInsights: Fetched from Supabase', userEntries.length)
-            }
-            // Cache in IndexedDB for offline use and local edits
-            if (userEntries.length > 0) {
-              const cachedEntries = userEntries.map((e) => ({
-                ...e,
-                _syncStatus: 'synced' as const,
-              }))
-              await bulkUpsertTimeEntries(cachedEntries)
-            }
-          } catch (supabaseError) {
-            // Supabase failed, fall back to IndexedDB
-            console.warn('[Today] TimeInsights: Supabase fetch failed, using cache', supabaseError)
-            userEntries = await getTimeEntriesByUserId(userId)
-          }
-        } else {
-          // Offline - use IndexedDB cache (user-filtered)
-          userEntries = await getTimeEntriesByUserId(userId)
-          if (import.meta.env.DEV) {
-            console.log('[Today] TimeInsights: Offline, using cached entries', userEntries.length)
-          }
+        // Then refresh from Supabase (source of truth with RLS)
+        let remote: TimeEntry[]
+        try {
+          remote = await fetchTimeEntriesFromSupabase(userId)
+        } catch (supabaseError) {
+          console.warn('[Today] TimeInsights: Supabase fetch failed, using cache', supabaseError)
+          if (mounted) setIsLoading(false)
+          return
         }
 
+        // Entries that haven't synced yet are newer than the server's version
+        const unsynced = (await getTimeEntriesByUserId(userId)).filter(
+          (e) => e._syncStatus !== 'synced'
+        )
+        const unsyncedIds = new Set(unsynced.map((e) => e.id))
+        const upToDate = remote.filter((e) => !unsyncedIds.has(e.id))
+
         if (mounted) {
-          setEntries(userEntries)
+          setEntries([...unsynced, ...upToDate])
           setIsLoading(false)
+        }
+
+        // Cache in IndexedDB for offline use and local edits
+        if (upToDate.length > 0) {
+          await bulkUpsertTimeEntries(
+            upToDate.map((e) => ({ ...e, _syncStatus: 'synced' as const }))
+          )
         }
       } catch (err) {
         console.error('[Today] TimeInsights: Failed to load entries', err)

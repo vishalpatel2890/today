@@ -57,7 +57,7 @@ export const DeleteConfirmDialog = ({
   return (
     <AlertDialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <AlertDialog.Portal>
-        <AlertDialog.Overlay className="fixed inset-0 bg-black/50 data-[state=open]:animate-fade-in z-[70]" />
+        <AlertDialog.Overlay className="fixed inset-0 z-40 bg-black/50 data-[state=open]:animate-fade-in z-[70]" />
         <AlertDialog.Content className="fixed left-1/2 top-1/2 z-[70] w-full max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg bg-surface p-6 shadow-lg focus:outline-none data-[state=open]:animate-fade-in">
           <AlertDialog.Title className="font-display text-lg font-semibold text-foreground mb-2">
             Delete Time Entry?

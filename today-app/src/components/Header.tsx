@@ -1,4 +1,5 @@
 import { format } from 'date-fns'
+import { useCurrentDay } from '../hooks/useCurrentDay'
 import { SyncStatusIcon } from './SyncStatusIcon'
 import { SyncStatusBadge } from './SyncStatusBadge'
 
@@ -16,7 +17,7 @@ interface HeaderProps {
  * AC-7.4.1, AC-7.4.2, AC-7.4.3: Offline/sync status indicator
  */
 export const Header = ({ isLinked = false, email, onSyncClick, userId = null }: HeaderProps) => {
-  const formattedDate = format(new Date(), 'MMMM d')
+  const formattedDate = format(useCurrentDay(), 'MMMM d')
 
   return (
     <header className="flex items-center justify-between py-6">

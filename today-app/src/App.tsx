@@ -1,9 +1,12 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
+import { addDays, startOfDay } from 'date-fns'
+import type { Task } from './types'
 import { Header } from './components/Header'
 import { TabBar, type TabId } from './components/TabBar'
 import { TodayView } from './views/TodayView'
 import { TomorrowView } from './views/TomorrowView'
 import { DeferredView } from './views/DeferredView'
+import { TaskDndProvider } from './components/TaskDndProvider'
 import { ToastContainer } from './components/Toast'
 import { ToastProvider, useToast } from './contexts/ToastContext'
 import { useTasks } from './hooks/useTasks'
@@ -11,10 +14,23 @@ import { useAuth } from './hooks/useAuth'
 import { useAutoSurface } from './hooks/useAutoSurface'
 import { useTimeTrackingHotkeys } from './hooks/useTimeTrackingHotkeys'
 import { useCompletedTasksHotkey } from './hooks/useCompletedTasksHotkey'
-import { LinkEmailModal } from './components/LinkEmailModal'
 import { TimeTrackingModal } from './components/time-tracking/TimeTrackingModal'
+import { LinkEmailModal } from './components/LinkEmailModal'
 import { TimeInsightsModal } from './components/time-tracking/TimeInsightsModal'
 import { CompletedTasksModal } from './components/CompletedTasksModal'
+
+const TAB_LABELS: Record<TabId, string> = {
+  today: 'Today',
+  tomorrow: 'Tomorrow',
+  deferred: 'Deferred',
+}
+
+/** The date a task gets when it is dropped on a tab */
+const getDateForTab = (tab: TabId): string | null => {
+  if (tab === 'deferred') return null
+  const today = startOfDay(new Date())
+  return (tab === 'today' ? today : addDays(today, 1)).toISOString()
+}
 
 /**
  * Inner App component that uses toast context
@@ -27,7 +43,7 @@ const AppContent = () => {
   const [isInsightsModalOpen, setIsInsightsModalOpen] = useState(false)
   const [isCompletedModalOpen, setIsCompletedModalOpen] = useState(false)
   const { user, isLoading: isAuthLoading, isLinked, linkEmail, linkingStatus, linkingError, resetLinkingStatus, otpStatus, otpError, pendingEmail, verifyOtp, resendOtp, resetOtpStatus } = useAuth()
-  const { tasks, categories, addTask, completeTask, uncompleteTask, deleteTask, updateTask, updateNotes, reorderTask, addCategory, newTaskIds, storageError } = useTasks(user?.id ?? null)
+  const { tasks, categories, addTask, insertTask, completeTask, uncompleteTask, undoCompleteTask, deleteTask, updateTask, updateNotes, reorderTasks, addCategory, newTaskIds, storageError, isHydrated } = useTasks(user?.id ?? null)
   const { addToast } = useToast()
 
   // AC-4.2.5: Auto-surface tasks based on date on app load
@@ -63,6 +79,48 @@ const AppContent = () => {
     addToast('Task restored to Today')
   }, [uncompleteTask, addToast])
 
+  // Latest tasks for the handlers below, which stay stable so cards don't re-render
+  const tasksRef = useRef(tasks)
+  useEffect(() => {
+    tasksRef.current = tasks
+  }, [tasks])
+
+  const handleCompleteTask = useCallback((id: string) => {
+    completeTask(id)
+    addToast('Task completed', { action: { label: 'Undo', onClick: () => undoCompleteTask(id) } })
+  }, [completeTask, undoCompleteTask, addToast])
+
+  // No confirmation step: deleting is instant and can be undone
+  const handleDeleteTask = useCallback((id: string) => {
+    const task = tasksRef.current.find(t => t.id === id)
+    if (!task) return
+    deleteTask(id)
+    addToast('Task deleted', { action: { label: 'Undo', onClick: () => insertTask(task) } })
+  }, [deleteTask, insertTask, addToast])
+
+  /** Change a task's date or category by dropping it somewhere, with a way back */
+  const moveTask = useCallback((
+    task: Task,
+    to: { deferredTo: string | null; category: string | null },
+    destination: string
+  ) => {
+    updateTask(task.id, task.text, to.deferredTo, to.category)
+    addToast(`Moved to ${destination}`, {
+      action: {
+        label: 'Undo',
+        onClick: () => updateTask(task.id, task.text, task.deferredTo, task.category),
+      },
+    })
+  }, [updateTask, addToast])
+
+  const handleMoveToTab = useCallback((task: Task, tab: TabId) => {
+    moveTask(task, { deferredTo: getDateForTab(tab), category: task.category }, TAB_LABELS[tab])
+  }, [moveTask])
+
+  const handleMoveToCategory = useCallback((task: Task, category: string | null) => {
+    moveTask(task, { deferredTo: task.deferredTo, category }, category ?? 'Other')
+  }, [moveTask])
+
   // AC-4.3.3: Show toast when localStorage quota is exceeded
   useEffect(() => {
     if (storageError) {
@@ -87,12 +145,11 @@ const AppContent = () => {
             tasks={todayTasks}
             categories={categories}
             onAddTask={addTask}
-            onCompleteTask={completeTask}
-            onDeleteTask={deleteTask}
+            onCompleteTask={handleCompleteTask}
+            onDeleteTask={handleDeleteTask}
             onUpdateTask={updateTask}
             onCreateCategory={addCategory}
             onNotesUpdate={updateNotes}
-            onReorderTask={reorderTask}
             newTaskIds={newTaskIds}
           />
         )
@@ -101,8 +158,8 @@ const AppContent = () => {
           <TomorrowView
             tasks={tomorrowTasks}
             categories={categories}
-            onCompleteTask={completeTask}
-            onDeleteTask={deleteTask}
+            onCompleteTask={handleCompleteTask}
+            onDeleteTask={handleDeleteTask}
             onUpdateTask={updateTask}
             onCreateCategory={addCategory}
             onNotesUpdate={updateNotes}
@@ -113,8 +170,8 @@ const AppContent = () => {
           <DeferredView
             tasks={deferredTasks}
             categories={categories}
-            onComplete={completeTask}
-            onDelete={deleteTask}
+            onComplete={handleCompleteTask}
+            onDelete={handleDeleteTask}
             onUpdate={updateTask}
             onCreateCategory={addCategory}
             onNotesUpdate={updateNotes}
@@ -132,26 +189,26 @@ const AppContent = () => {
           onSyncClick={() => setIsLinkModalOpen(true)}
           userId={user?.id ?? null}
         />
-        <TabBar activeTab={activeTab} onTabChange={setActiveTab} />
-        <main className="py-6">{renderView()}</main>
+        <TaskDndProvider
+          onReorder={reorderTasks}
+          onMoveToTab={handleMoveToTab}
+          onMoveToCategory={handleMoveToCategory}
+        >
+          <TabBar
+            activeTab={activeTab}
+            counts={{
+              today: todayTasks.length,
+              tomorrow: tomorrowTasks.length,
+              deferred: deferredTasks.length,
+            }}
+            onTabChange={setActiveTab}
+          />
+          {/* Rendered once local data is in, so the empty state doesn't flash */}
+          <main className="pb-24 pt-4">{isHydrated && renderView()}</main>
+        </TaskDndProvider>
       </div>
       {/* Toast notifications - AC-4.3.4: bottom-center, AC-4.3.7: stacked */}
       <ToastContainer />
-      {/* Link email modal - AC-5.1.7 */}
-      <LinkEmailModal
-        isOpen={isLinkModalOpen}
-        onClose={() => setIsLinkModalOpen(false)}
-        onSubmit={linkEmail}
-        status={linkingStatus}
-        error={linkingError}
-        onReset={resetLinkingStatus}
-        otpStatus={otpStatus}
-        otpError={otpError}
-        pendingEmail={pendingEmail}
-        onVerifyOtp={verifyOtp}
-        onResendOtp={resendOtp}
-        onResetOtp={resetOtpStatus}
-      />
       {/* Time tracking modal - Story 1.1, 1.2, Epic 4 sync */}
       <TimeTrackingModal
         isOpen={isTimeTrackingOpen}
@@ -159,21 +216,43 @@ const AppContent = () => {
         tasks={tasks}
         userId={user?.id ?? null}
       />
+      {/* Mounted while open, so each opening starts fresh with current data */}
+      {/* Link email modal - AC-5.1.7 */}
+      {isLinkModalOpen && (
+        <LinkEmailModal
+          isOpen
+          onClose={() => setIsLinkModalOpen(false)}
+          onSubmit={linkEmail}
+          status={linkingStatus}
+          error={linkingError}
+          onReset={resetLinkingStatus}
+          otpStatus={otpStatus}
+          otpError={otpError}
+          pendingEmail={pendingEmail}
+          onVerifyOtp={verifyOtp}
+          onResendOtp={resendOtp}
+          onResetOtp={resetOtpStatus}
+        />
+      )}
       {/* Time insights modal - Story 2.1, 3.3, data isolation fix */}
-      <TimeInsightsModal
-        isOpen={isInsightsModalOpen}
-        onClose={() => setIsInsightsModalOpen(false)}
-        userId={user?.id ?? null}
-        tasks={tasks}
-      />
+      {isInsightsModalOpen && (
+        <TimeInsightsModal
+          isOpen
+          onClose={() => setIsInsightsModalOpen(false)}
+          userId={user?.id ?? null}
+          tasks={tasks}
+        />
+      )}
       {/* Completed tasks modal - Story: Completed Tasks View (AC1-AC10) */}
-      <CompletedTasksModal
-        isOpen={isCompletedModalOpen}
-        onClose={() => setIsCompletedModalOpen(false)}
-        tasks={tasks}
-        onUncomplete={handleUncompleteTask}
-        onUpdateNotes={updateNotes}
-      />
+      {isCompletedModalOpen && (
+        <CompletedTasksModal
+          isOpen
+          onClose={() => setIsCompletedModalOpen(false)}
+          tasks={tasks}
+          onUncomplete={handleUncompleteTask}
+          onUpdateNotes={updateNotes}
+        />
+      )}
     </div>
   )
 }
