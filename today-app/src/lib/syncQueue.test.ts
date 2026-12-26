@@ -375,6 +375,15 @@ describe('syncQueue', () => {
       vi.useRealTimers()
     })
 
+    it('saves a time entry whose task was deleted, without the task', async () => {
+      insertReply = payload =>
+        payload.task_id ? { error: { code: '23503', message: 'foreign key' }, status: 409 } : OK
+      await queueOperation('INSERT', 'time_entries', 'e1', { id: 'e1', task_id: 'gone', task_name: 'Gone' })
+
+      expect(await processQueue('user-123')).toMatchObject({ processed: 1, remaining: 0 })
+      expect(sent.at(-1)?.payload).toMatchObject({ task_id: null, task_name: 'Gone' })
+    })
+
     it('clears a task that was created and deleted before syncing', async () => {
       await queueOperation('INSERT', 'tasks', 'a', { text: 'A' })
       await queueOperation('DELETE', 'tasks', 'a', {})

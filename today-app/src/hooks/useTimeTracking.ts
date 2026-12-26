@@ -9,6 +9,10 @@ import {
 } from '../lib/timeTrackingDb'
 import { isElectron } from '../lib/platform'
 import { electronBridge } from '../lib/electronBridge'
+import { syncTimer, watchTimer, type TimerConflict } from '../lib/timerSync'
+import type { NewTimeEntry } from './useTimeEntries'
+
+const SYNC_RETRY_MS = 30_000
 
 /**
  * Options for useTimeTracking hook
@@ -18,7 +22,9 @@ export interface UseTimeTrackingOptions {
   /** User ID for time entries (required for sync) */
   userId?: string
   /** Custom function to add entry (from useTimeEntries for sync support) */
-  addEntryFn?: (entry: Omit<TimeEntry, 'id' | 'created_at' | 'updated_at'>) => Promise<TimeEntry>
+  addEntryFn?: (entry: NewTimeEntry) => Promise<TimeEntry>
+  /** Called when timers started on two devices were merged into one */
+  onConflict?: (conflict: TimerConflict) => void
 }
 
 /**
@@ -59,7 +65,7 @@ export interface UseTimeTrackingReturn {
  * Source: notes/sprint-artifacts/4-1-supabase-time-entries-table-and-sync.md#Task 6
  */
 export function useTimeTracking(options: UseTimeTrackingOptions = {}): UseTimeTrackingReturn {
-  const { userId = 'local', addEntryFn } = options
+  const { userId = 'local', addEntryFn, onConflict } = options
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null)
   const [isLoading, setIsLoading] = useState(true)
 
@@ -96,6 +102,56 @@ export function useTimeTracking(options: UseTimeTrackingOptions = {}): UseTimeTr
     }
   }, [])
 
+  const onConflictRef = useRef(onConflict)
+  useEffect(() => {
+    onConflictRef.current = onConflict
+  }, [onConflict])
+
+  // Bring the timer in step with the user's other devices, then show the result
+  const syncRef = useRef<() => void>(() => {})
+  useEffect(() => {
+    if (userId === 'local' || isLoading) return
+
+    let cancelled = false
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+
+    const sync = async () => {
+      clearTimeout(retryTimer)
+      if (!navigator.onLine) return // the 'online' event continues
+      try {
+        const conflict = await syncTimer(userId)
+        const session = await loadActiveSession()
+        if (cancelled) return
+        // Keep the same object for the same timer, so activity capture isn't restarted
+        setActiveSession(prev => (prev?.entryId === session?.entryId && !!prev === !!session ? prev : session))
+        if (conflict) onConflictRef.current?.(conflict)
+      } catch (error) {
+        console.error('[Today] TimeTracking: Failed to sync timer', error)
+        if (!cancelled) retryTimer = setTimeout(sync, SYNC_RETRY_MS)
+      }
+    }
+    const syncIfVisible = () => {
+      if (document.visibilityState === 'visible') sync()
+    }
+
+    syncRef.current = sync
+    sync()
+    const unwatch = watchTimer(userId, sync)
+    document.addEventListener('visibilitychange', syncIfVisible)
+    window.addEventListener('focus', sync)
+    window.addEventListener('online', sync)
+
+    return () => {
+      cancelled = true
+      syncRef.current = () => {}
+      clearTimeout(retryTimer)
+      unwatch()
+      document.removeEventListener('visibilitychange', syncIfVisible)
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('online', sync)
+    }
+  }, [userId, isLoading])
+
   /**
    * Activity tracking lifecycle management (Electron only)
    *
@@ -122,7 +178,8 @@ export function useTimeTracking(options: UseTimeTrackingOptions = {}): UseTimeTr
       return
     }
 
-    const currentTaskId = activeSession?.taskId ?? null
+    // Only on the computer the timer was started on: elsewhere the user may do other things
+    const currentTaskId = activeSession && !activeSession.isFromElsewhere ? activeSession.taskId : null
     const previousTaskId = previousTaskIdRef.current
 
     // Helper function to start activity tracking with error handling
@@ -230,6 +287,7 @@ export function useTimeTracking(options: UseTimeTrackingOptions = {}): UseTimeTr
       taskId,
       taskName,
       startTime: new Date().toISOString(),
+      entryId: crypto.randomUUID(),
     }
 
     // IndexedDB write FIRST (crash-resistant per ADR-TT-001)
@@ -237,6 +295,7 @@ export function useTimeTracking(options: UseTimeTrackingOptions = {}): UseTimeTr
 
     // Then update React state
     setActiveSession(session)
+    syncRef.current()
 
     if (import.meta.env.DEV) {
       console.log('[Today] TimeTracking: Started tracking', session)
@@ -274,10 +333,12 @@ export function useTimeTracking(options: UseTimeTrackingOptions = {}): UseTimeTr
     // Calculate end time and duration
     const endTime = new Date()
     const startTime = new Date(activeSession.startTime)
-    const duration = endTime.getTime() - startTime.getTime()
+    // Not negative, even if the clock of the device that started it is ahead
+    const duration = Math.max(0, endTime.getTime() - startTime.getTime())
 
-    // Prepare entry data (without id/timestamps when using addEntryFn)
+    // Prepare entry data (without timestamps when using addEntryFn)
     const entryData = {
+      id: activeSession.entryId ?? crypto.randomUUID(),
       user_id: userId,
       task_id: activeSession.taskId, // Preserved from session, may be null if task deleted
       task_name: activeSession.taskName, // Snapshot from session start
@@ -302,7 +363,6 @@ export function useTimeTracking(options: UseTimeTrackingOptions = {}): UseTimeTr
       const now = new Date().toISOString()
       entry = {
         ...entryData,
-        id: crypto.randomUUID(),
         created_at: now,
         updated_at: now,
       }
@@ -314,10 +374,11 @@ export function useTimeTracking(options: UseTimeTrackingOptions = {}): UseTimeTr
     }
 
     // Clear active session
-    await clearActiveSession()
+    await clearActiveSession(activeSession.entryId)
 
     // Update React state
     setActiveSession(null)
+    syncRef.current()
 
     return entry
   }, [activeSession, userId, addEntryFn])

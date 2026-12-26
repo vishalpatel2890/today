@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { supabase, getStoredUser } from '../lib/supabase'
 import type { User } from '@supabase/supabase-js'
-import { clearAllTimeEntries, clearActiveSession } from '../lib/timeTrackingDb'
+import { clearAllTimeEntries, discardActiveSession } from '../lib/timeTrackingDb'
 
 export type LinkingStatus = 'idle' | 'sending' | 'sent' | 'error'
 export type OtpStatus = 'idle' | 'verifying' | 'verified' | 'error'
@@ -105,7 +105,7 @@ export function useAuth() {
           }
           try {
             await clearAllTimeEntries()
-            await clearActiveSession()
+            await discardActiveSession()
           } catch (err) {
             console.error('[Today] Auth: Failed to clear time tracking data', err)
           }
@@ -126,6 +126,19 @@ export function useAuth() {
   // Computed properties for email linking status
   const isAnonymous = user?.is_anonymous ?? true
   const isLinked = !isAnonymous && !!user?.email
+
+  // Save the time zone with the account, so the MCP server knows when "today" is
+  const timeZoneSavedForRef = useRef<string | null>(null)
+  useEffect(() => {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (!user || !isLinked || !timeZone || user.user_metadata?.time_zone === timeZone) return
+    // The user object is replaced several times while signing in; once per launch is enough
+    if (timeZoneSavedForRef.current === user.id) return
+    timeZoneSavedForRef.current = user.id
+    supabase.auth.updateUser({ data: { time_zone: timeZone } }).catch(err => {
+      console.error('[Today] Auth: failed to save time zone', err)
+    })
+  }, [isLinked, user])
 
   // Link email to anonymous account via OTP
   // If email already exists or no session, sign in with OTP instead

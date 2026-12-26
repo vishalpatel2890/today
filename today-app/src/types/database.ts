@@ -127,6 +127,30 @@ export interface Database {
           }
         ]
       }
+      active_timers: {
+        Row: {
+          user_id: string
+          entry_id: string
+          task_id: string
+          task_name: string
+          start_time: string
+        }
+        Insert: {
+          user_id: string
+          entry_id: string
+          task_id: string
+          task_name: string
+          start_time: string
+        }
+        Update: {
+          user_id?: string
+          entry_id?: string
+          task_id?: string
+          task_name?: string
+          start_time?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never

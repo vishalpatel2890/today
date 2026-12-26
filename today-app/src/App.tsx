@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { addDays, startOfDay } from 'date-fns'
 import type { Task } from './types'
+import type { TimerConflict } from './lib/timerSync'
 import { Header } from './components/Header'
 import { EditModeToggle } from './components/EditModeToggle'
 import { TabBar, type TabId } from './components/TabBar'
@@ -124,6 +125,10 @@ const AppContent = () => {
     moveTask(task, { deferredTo: task.deferredTo, category }, category ?? 'Other')
   }, [moveTask])
 
+  const handleTimerConflict = useCallback(({ kept, dropped }: TimerConflict) => {
+    addToast(`Two timers were running. Kept the earlier one, "${kept}", not "${dropped}".`, { duration: 8000 })
+  }, [addToast])
+
   // AC-4.3.3: Show toast when localStorage quota is exceeded
   useEffect(() => {
     if (storageError) {
@@ -219,6 +224,7 @@ const AppContent = () => {
         onClose={() => setIsTimeTrackingOpen(false)}
         tasks={tasks}
         userId={user?.id ?? null}
+        onTimerConflict={handleTimerConflict}
       />
       {/* Mounted while open, so each opening starts fresh with current data */}
       {/* Link email modal - AC-5.1.7 */}
