@@ -105,6 +105,22 @@ describe('TimeTrackingModal', () => {
       expect(screen.getByText('Time Tracking')).toBeInTheDocument()
     })
 
+    it('should switch to insights from the header', async () => {
+      const onOpenInsights = vi.fn()
+      render(
+        <TimeTrackingModal
+          isOpen={true}
+          onClose={vi.fn()}
+          onOpenInsights={onOpenInsights}
+          tasks={mockTasks}
+          userId="test-user"
+        />
+      )
+
+      await userEvent.click(screen.getByRole('button', { name: 'View time insights' }))
+      expect(onOpenInsights).toHaveBeenCalledOnce()
+    })
+
     it('should show + button in idle state (AC #1)', () => {
       render(
         <TimeTrackingModal

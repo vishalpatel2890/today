@@ -16,6 +16,7 @@ import { useAuth } from './hooks/useAuth'
 import { useAutoSurface } from './hooks/useAutoSurface'
 import { useTimeTrackingHotkeys } from './hooks/useTimeTrackingHotkeys'
 import { useCompletedTasksHotkey } from './hooks/useCompletedTasksHotkey'
+import { TimeTrackingButton } from './components/time-tracking/TimeTrackingButton'
 import { TimeTrackingModal } from './components/time-tracking/TimeTrackingModal'
 import { LinkEmailModal } from './components/LinkEmailModal'
 import { TimeInsightsModal } from './components/time-tracking/TimeInsightsModal'
@@ -212,9 +213,10 @@ const AppContent = () => {
             onTabChange={setActiveTab}
           />
           {/* Rendered once local data is in, so the empty state doesn't flash */}
-          <main className="pb-24 pt-4">{isHydrated && renderView()}</main>
+          <main className="pb-28 pt-4">{isHydrated && renderView()}</main>
         </TaskDndProvider>
       </div>
+      <TimeTrackingButton onClick={handleOpenTracking} />
       <EditModeToggle isEditing={isEditing} onToggle={() => setIsEditing(prev => !prev)} />
       {/* Toast notifications - AC-4.3.4: bottom-center, AC-4.3.7: stacked */}
       <ToastContainer />
@@ -222,6 +224,7 @@ const AppContent = () => {
       <TimeTrackingModal
         isOpen={isTimeTrackingOpen}
         onClose={() => setIsTimeTrackingOpen(false)}
+        onOpenInsights={handleOpenInsights}
         tasks={tasks}
         userId={user?.id ?? null}
         onTimerConflict={handleTimerConflict}
