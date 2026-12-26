@@ -15,9 +15,14 @@ export interface NoteItem {
 }
 
 /**
- * Task notes structure
+ * Task notes structure. Read and create these with lib/notes.ts.
+ *
+ * `markdown` is the content. `items` is a line-by-line copy of it, for app versions
+ * that don't know `markdown` yet; those also save without it, and then `items` counts.
+ * Anything else that writes notes (e.g. an MCP server) should set both.
  */
 export interface TaskNotes {
+  markdown?: string
   items: NoteItem[]
   updatedAt: string
 }

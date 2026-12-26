@@ -36,6 +36,7 @@ Element.prototype.releasePointerCapture = function () {}
 beforeEach(async () => {
   await db.tasks.clear()
   await db.syncQueue.clear()
+  await db.aiContext.clear()
   await timeTrackingDb.timeEntries.clear()
   await timeTrackingDb.activeSession.clear()
 })

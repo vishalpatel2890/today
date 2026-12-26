@@ -34,7 +34,19 @@ export interface LocalTask {
  * Extended for time tracking sync (Epic 4)
  * NOTE: activityLogs is intentionally NOT included - activity data is local-only (FR19)
  */
-export type SyncTable = 'tasks' | 'categories' | 'time_entries'
+export type SyncTable = 'tasks' | 'categories' | 'time_entries' | 'task_context'
+
+/** What one AI tool wrote about a task. Same shape as the task_context table. */
+export interface LocalAiContext {
+  id: string
+  user_id: string
+  task_id: string
+  /** Name of the tool, e.g. "Claude" */
+  source: string
+  markdown: string
+  created_at: string
+  updated_at: string
+}
 
 /**
  * Activity log entry for IndexedDB storage
@@ -84,6 +96,7 @@ class TodayDatabase extends Dexie {
   tasks!: EntityTable<LocalTask, 'id'>
   syncQueue!: EntityTable<SyncQueueItem, 'id'>
   activityLogs!: EntityTable<ActivityLogEntry, 'id'>
+  aiContext!: EntityTable<LocalAiContext, 'id'>
 
   constructor() {
     super('today-app')
@@ -112,6 +125,11 @@ class TodayDatabase extends Dexie {
       tasks: 'id, user_id, _syncStatus, sort_order',
       syncQueue: 'id, createdAt',
       activityLogs: '++id, timeEntryId, [timeEntryId+timestamp]',
+    })
+
+    // Version 4: Cache of what AI tools wrote about tasks
+    this.version(4).stores({
+      aiContext: 'id, user_id',
     })
   }
 }

@@ -1,100 +1,141 @@
-import { useRef, useEffect } from 'react'
+import { useEffect, useRef } from 'react'
+import type { Editor } from '@tiptap/core'
+import { Placeholder } from '@tiptap/extensions'
+import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
+import Bold from 'lucide-react/dist/esm/icons/bold'
+import Heading from 'lucide-react/dist/esm/icons/heading'
+import List from 'lucide-react/dist/esm/icons/list'
+import ListTodo from 'lucide-react/dist/esm/icons/list-todo'
+import { normalizeMarkdown, unwrapBareLinks } from '../lib/notes'
+import { baseExtensions } from './notesExtensions'
 
 interface NotesEditorProps {
+  /** Saved Markdown. A change made elsewhere is taken over while the editor is open. */
   value: string
-  onChange: (value: string) => void
+  onChange: (markdown: string) => void
 }
 
+const extensions = [
+  ...baseExtensions,
+  Placeholder.configure({ placeholder: 'Write, paste a link, or type [] for a checklist…' }),
+]
+
+/** Lists, headings and links, which pasted plain text would otherwise show as raw syntax */
+const MARKDOWN_SYNTAX = /^\s*(?:[-*+•]\s|\d+[.)]\s|\[[ xX]?\]\s|#{1,6}\s|>\s|```|\|.*\|)|\[[^\]]+\]\([^)]+\)|\*\*\S/m
+
+/** The content as Markdown, without the empty lines the editor keeps at the end */
+const readMarkdown = (editor: Editor): string =>
+  editor.getText().trim() === '' ? '' : unwrapBareLinks(editor.getMarkdown().replace(/(?:\n|&nbsp;)+$/, ''))
+
 /**
- * NotesEditor - Textarea component for editing task notes
- * Supports markdown-like syntax for bullets and checklists
- * AC-1.2.4: Bullets (- item or • item)
- * AC-1.2.5: Checklists ([ ] todo or [x] done)
+ * Document editor for notes. Checklists, bullets, headings and links are edited in
+ * place; Markdown shortcuts work while typing.
  */
 export const NotesEditor = ({ value, onChange }: NotesEditorProps) => {
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  /** The Markdown last loaded or reported, to tell outside changes from our own */
+  const knownRef = useRef(value)
+  const wrapperRef = useRef<HTMLDivElement>(null)
 
-  // Auto-focus when mounted
+  const editor: Editor = useEditor({
+    extensions,
+    content: value,
+    contentType: 'markdown',
+    // On a phone, focusing would cover existing notes with the keyboard
+    autofocus: value === '' ? 'end' : false,
+    editorProps: {
+      attributes: { 'aria-label': 'Notes', role: 'textbox', 'aria-multiline': 'true', class: 'notes-content' },
+      handlePaste: (_view, event): boolean => {
+        const text = event.clipboardData?.getData('text/plain') ?? ''
+        const isFormatted = event.clipboardData?.types.includes('text/html')
+        if (isFormatted || !MARKDOWN_SYNTAX.test(text) || editor.isActive('codeBlock')) return false
+        return editor.commands.insertContent(normalizeMarkdown(text), {
+          contentType: 'markdown',
+        })
+      },
+    },
+    onUpdate: ({ editor }) => {
+      const markdown = readMarkdown(editor)
+      if (markdown === knownRef.current) return
+      knownRef.current = markdown
+      onChange(markdown)
+    },
+  })
+
   useEffect(() => {
-    if (textareaRef.current) {
-      textareaRef.current.focus()
-      // Place cursor at end
-      textareaRef.current.selectionStart = textareaRef.current.value.length
-      textareaRef.current.selectionEnd = textareaRef.current.value.length
-    }
-  }, [])
+    if (value === knownRef.current) return
+    knownRef.current = value
+    const { from, to } = editor.state.selection
+    editor.commands.setContent(value, { contentType: 'markdown', emitUpdate: false })
+    const end = editor.state.doc.content.size
+    editor.commands.setTextSelection({ from: Math.min(from, end), to: Math.min(to, end) })
+  }, [value, editor])
 
-  // Auto-resize textarea based on content
+  // Tick without focusing the text, which would open the keyboard on a phone. The
+  // checkboxes belong to Tiptap, so React's change events don't cover them.
   useEffect(() => {
-    const textarea = textareaRef.current
-    if (textarea) {
-      textarea.style.height = 'auto'
-      textarea.style.height = `${Math.min(textarea.scrollHeight, 300)}px`
+    const wrapper = wrapperRef.current
+    const handleChange = (e: Event) => {
+      const checkbox = e.target as HTMLInputElement
+      const item = checkbox.closest('li')
+      if (checkbox.type !== 'checkbox' || !item) return
+      e.stopPropagation()
+      let pos = -1
+      editor.state.doc.descendants((_node, nodePos) => {
+        if (editor.view.nodeDOM(nodePos) === item) pos = nodePos
+        return pos === -1
+      })
+      if (pos !== -1) editor.view.dispatch(editor.state.tr.setNodeAttribute(pos, 'checked', checkbox.checked))
     }
-  }, [value])
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Handle Enter key for auto-continuation of lists
-    if (e.key === 'Enter' && !e.shiftKey) {
-      const textarea = e.currentTarget
-      const { selectionStart } = textarea
-      const textBefore = value.substring(0, selectionStart)
-      const lines = textBefore.split('\n')
-      const currentLine = lines[lines.length - 1]
-
-      // Check if current line is a bullet or checklist
-      const bulletMatch = currentLine.match(/^([-•]\s+)/)
-      const checklistMatch = currentLine.match(/^(\[[ x]\]\s*)/)
-
-      if (bulletMatch || checklistMatch) {
-        // If the line is just the prefix (empty list item), clear it
-        const prefix = bulletMatch ? bulletMatch[1] : checklistMatch![1]
-        if (currentLine.trim() === prefix.trim() || currentLine === prefix) {
-          // Remove the empty list item prefix
-          e.preventDefault()
-          const newValue = textBefore.substring(0, textBefore.length - currentLine.length) +
-            '\n' +
-            value.substring(selectionStart)
-          onChange(newValue)
-          // Set cursor position after the change
-          setTimeout(() => {
-            const newPos = textBefore.length - currentLine.length + 1
-            textarea.selectionStart = newPos
-            textarea.selectionEnd = newPos
-          }, 0)
-          return
-        }
-
-        // Continue the list on new line
-        e.preventDefault()
-        const continuation = bulletMatch ? '- ' : '[ ] '
-        const newValue = textBefore + '\n' + continuation + value.substring(selectionStart)
-        onChange(newValue)
-
-        // Set cursor position after the prefix
-        setTimeout(() => {
-          const newPos = selectionStart + 1 + continuation.length
-          textarea.selectionStart = newPos
-          textarea.selectionEnd = newPos
-        }, 0)
-      }
-    }
-  }
+    wrapper?.addEventListener('change', handleChange, true)
+    return () => wrapper?.removeEventListener('change', handleChange, true)
+  }, [editor])
 
   return (
-    <textarea
-      ref={textareaRef}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      onKeyDown={handleKeyDown}
-      className="w-full min-h-[150px] max-h-[300px] rounded-md border border-border bg-background px-3 py-2 text-base text-foreground font-mono focus:border-primary focus:outline-none resize-none"
-      placeholder="Add notes here...
+    <div ref={wrapperRef} className="flex min-h-0 flex-1 flex-col">
+      <Toolbar editor={editor} />
+      <EditorContent editor={editor} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" />
+    </div>
+  )
+}
 
-Use:
-- bullet point
-[ ] unchecked item
-[x] checked item
-https://example.com (link)"
-    />
+const Toolbar = ({ editor }: { editor: Editor }) => {
+  const active = useEditorState({
+    editor,
+    selector: ({ editor }) => ({
+      checklist: editor.isActive('taskList'),
+      bullets: editor.isActive('bulletList'),
+      heading: editor.isActive('heading'),
+      bold: editor.isActive('bold'),
+    }),
+  })
+  const chain = () => editor.chain().focus()
+
+  const buttons = [
+    { label: 'Checklist', Icon: ListTodo, isActive: active.checklist, run: () => chain().toggleTaskList().run() },
+    { label: 'Bullet list', Icon: List, isActive: active.bullets, run: () => chain().toggleBulletList().run() },
+    { label: 'Heading', Icon: Heading, isActive: active.heading, run: () => chain().toggleHeading({ level: 2 }).run() },
+    { label: 'Bold', Icon: Bold, isActive: active.bold, run: () => chain().toggleBold().run() },
+  ]
+
+  return (
+    <div role="toolbar" aria-label="Formatting" className="mb-2 flex gap-1 border-b border-border pb-2">
+      {buttons.map(({ label, Icon, isActive, run }) => (
+        <button
+          key={label}
+          type="button"
+          // Keep the selection in the text
+          onMouseDown={e => e.preventDefault()}
+          onClick={run}
+          aria-label={label}
+          title={label}
+          aria-pressed={isActive}
+          className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-surface-muted hover:text-foreground ${
+            isActive ? 'bg-surface-muted text-foreground' : 'text-muted-foreground'
+          }`}
+        >
+          <Icon className="h-[18px] w-[18px]" strokeWidth={2} />
+        </button>
+      ))}
+    </div>
   )
 }
