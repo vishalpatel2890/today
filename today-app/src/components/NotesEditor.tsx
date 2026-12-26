@@ -1,16 +1,13 @@
 import { useEffect, useRef } from 'react'
-import { InputRule, type Editor } from '@tiptap/core'
-import { TaskItem, TaskList } from '@tiptap/extension-list'
-import { TableKit } from '@tiptap/extension-table'
+import type { Editor } from '@tiptap/core'
 import { Placeholder } from '@tiptap/extensions'
-import { Markdown } from '@tiptap/markdown'
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
-import StarterKit from '@tiptap/starter-kit'
 import Bold from 'lucide-react/dist/esm/icons/bold'
 import Heading from 'lucide-react/dist/esm/icons/heading'
 import List from 'lucide-react/dist/esm/icons/list'
 import ListTodo from 'lucide-react/dist/esm/icons/list-todo'
 import { normalizeMarkdown, unwrapBareLinks } from '../lib/notes'
+import { baseExtensions } from './notesExtensions'
 
 interface NotesEditorProps {
   /** Saved Markdown. A change made elsewhere is taken over while the editor is open. */
@@ -19,37 +16,7 @@ interface NotesEditorProps {
 }
 
 const extensions = [
-  StarterKit.configure({
-    heading: { levels: [1, 2, 3] },
-    link: { HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' } },
-  }),
-  TaskList,
-  TaskItem.extend({
-    addInputRules() {
-      return [
-        ...(this.parent?.() ?? []),
-        // "[ ] " typed after "- " turns that bullet into a checklist entry
-        new InputRule({
-          find: /^\[([ xX]?)\]\s$/,
-          handler: ({ match, chain }) => {
-            chain()
-              .liftListItem('listItem')
-              .wrapInList('taskList')
-              .updateAttributes('taskItem', { checked: match[1].toLowerCase() === 'x' })
-              // Last, because a list can't be split after a deletion in the same transaction
-              .command(({ tr }) => {
-                const { $from } = tr.selection
-                tr.delete($from.start(), $from.pos)
-                return true
-              })
-              .run()
-          },
-        }),
-      ]
-    },
-  }).configure({ nested: true }),
-  TableKit,
-  Markdown,
+  ...baseExtensions,
   Placeholder.configure({ placeholder: 'Write, paste a link, or type [] for a checklist…' }),
 ]
 

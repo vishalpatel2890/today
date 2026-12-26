@@ -1,27 +1,32 @@
 import { useId, useMemo, useState } from 'react'
 import CheckSquare from 'lucide-react/dist/esm/icons/check-square'
 import ChevronRight from 'lucide-react/dist/esm/icons/chevron-right'
+import Sparkles from 'lucide-react/dist/esm/icons/sparkles'
 import Square from 'lucide-react/dist/esm/icons/square'
 import type { TaskNotes } from '../types'
 import { setChecked, summarizeNotes } from '../lib/notes'
 
 interface TaskNotesSummaryProps {
-  notes: TaskNotes
+  notes: TaskNotes | null
+  /** AI tools that wrote context for the task */
+  contextSources: string[]
   onOpen: () => void
   onChange: (notes: TaskNotes | null) => void
 }
+
+const NO_NOTES: TaskNotes = { items: [], updatedAt: '' }
 
 /**
  * What a task card shows of its notes: a one-line preview, and checklist progress
  * that expands so entries can be ticked without opening the notes
  */
-export const TaskNotesSummary = ({ notes, onOpen, onChange }: TaskNotesSummaryProps) => {
+export const TaskNotesSummary = ({ notes, contextSources, onOpen, onChange }: TaskNotesSummaryProps) => {
   const [isExpanded, setIsExpanded] = useState(false)
   const checklistId = useId()
-  const { checklist, preview } = useMemo(() => summarizeNotes(notes), [notes])
+  const { checklist, preview } = useMemo(() => summarizeNotes(notes ?? NO_NOTES), [notes])
   const doneCount = checklist.filter(entry => entry.checked).length
 
-  if (!checklist.length && !preview) return null
+  if (!checklist.length && !preview && !contextSources.length) return null
 
   return (
     <div className="mt-0.5 text-sm text-muted-foreground">
@@ -51,6 +56,17 @@ export const TaskNotesSummary = ({ notes, onOpen, onChange }: TaskNotesSummaryPr
             {preview}
           </button>
         )}
+        {contextSources.length > 0 && (
+          <button
+            type="button"
+            onClick={onOpen}
+            className="flex min-w-0 flex-shrink-0 cursor-pointer items-center gap-1 rounded py-1 hover:text-foreground"
+            aria-label={`Context from ${contextSources.join(', ')}`}
+          >
+            <Sparkles className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={2} />
+            {!preview && 'AI context'}
+          </button>
+        )}
       </div>
       {isExpanded && (
         <ul id={checklistId}>
@@ -60,7 +76,7 @@ export const TaskNotesSummary = ({ notes, onOpen, onChange }: TaskNotesSummaryPr
                 type="button"
                 role="checkbox"
                 aria-checked={checked}
-                onClick={() => onChange(setChecked(notes, line, !checked))}
+                onClick={() => onChange(setChecked(notes!, line, !checked))}
                 className="flex w-full cursor-pointer items-start gap-2 rounded py-1.5 text-left hover:text-foreground"
               >
                 {checked ? (

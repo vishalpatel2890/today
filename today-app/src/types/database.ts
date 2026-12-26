@@ -127,6 +127,31 @@ export interface Database {
           }
         ]
       }
+      task_context: {
+        Row: {
+          id: string
+          user_id: string
+          task_id: string
+          source: string
+          markdown: string
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          user_id?: string
+          task_id: string
+          source: string
+          markdown: string
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          source?: string
+          markdown?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never

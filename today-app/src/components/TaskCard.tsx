@@ -13,6 +13,7 @@ import { UpdateModal } from './DeferModal'
 import { NotesModal } from './NotesModal'
 import { TaskNotesSummary } from './TaskNotesSummary'
 import { hasNotes as taskHasNotes } from '../lib/notes'
+import { useAiContext } from '../contexts/AiContextContext'
 import { useToast } from '../contexts/ToastContext'
 
 interface TaskCardProps {
@@ -65,6 +66,7 @@ export const TaskCard = memo(({
   const [isLeaving, setIsLeaving] = useState(false)
   const [openModal, setOpenModal] = useState<'update' | 'notes' | null>(null)
   const { addToast } = useToast()
+  const aiContext = useAiContext(task.id)
 
   const isBusy = isChecked || isLeaving
   const dragData = useMemo<TaskDragData>(
@@ -109,7 +111,7 @@ export const TaskCard = memo(({
     setOpenModal('notes')
   }
 
-  const hasNotes = taskHasNotes(task.notes)
+  const hasNotes = taskHasNotes(task.notes) || aiContext.length > 0
 
   return (
     <li
@@ -163,7 +165,8 @@ export const TaskCard = memo(({
             </span>
             {onNotesUpdate && hasNotes && (
               <TaskNotesSummary
-                notes={task.notes!}
+                notes={task.notes}
+                contextSources={aiContext.map(entry => entry.source)}
                 onOpen={() => setOpenModal('notes')}
                 onChange={handleNotesSave}
               />

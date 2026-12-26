@@ -3,7 +3,11 @@ import * as Dialog from '@radix-ui/react-dialog'
 import X from 'lucide-react/dist/esm/icons/x'
 import type { Task, TaskNotes } from '../types'
 import { useToast } from '../contexts/ToastContext'
-import { notesFromMarkdown, notesToMarkdown } from '../lib/notes'
+import { normalizeMarkdown, notesFromMarkdown, notesToMarkdown } from '../lib/notes'
+import { useAiContext } from '../contexts/AiContextContext'
+import { deleteAiContext, restoreAiContext } from '../lib/aiContext'
+import type { LocalAiContext } from '../lib/db'
+import { AiContextPanel } from './AiContextPanel'
 import { NotesEditor } from './NotesEditor'
 
 interface NotesModalProps {
@@ -20,6 +24,7 @@ const SAVE_DELAY_MS = 600
  */
 export const NotesModal = ({ task, onClose, onSave }: NotesModalProps) => {
   const { addToast } = useToast()
+  const aiContext = useAiContext(task.id)
   const [draft, setDraft] = useState(() => notesToMarkdown(task.notes))
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
 
@@ -73,6 +78,18 @@ export const NotesModal = ({ task, onClose, onSave }: NotesModalProps) => {
     }
     // Otherwise both changed the same text, and what the user is typing wins
   }, [task.notes, handleChange])
+
+  const handleMoveToNotes = async (entry: LocalAiContext) => {
+    handleChange([draft, normalizeMarkdown(entry.markdown)].filter(Boolean).join('\n\n'))
+    // Saved first, so the text is never only in memory
+    saveNow()
+    await deleteAiContext(entry.id)
+  }
+
+  const handleDeleteContext = async (entry: LocalAiContext) => {
+    await deleteAiContext(entry.id)
+    addToast('Context deleted', { action: { label: 'Undo', onClick: () => restoreAiContext([entry]) } })
+  }
 
   // Leaving the app or closing the notes must not lose the last words typed
   useEffect(() => {
@@ -141,6 +158,12 @@ export const NotesModal = ({ task, onClose, onSave }: NotesModalProps) => {
             </Dialog.Close>
           </div>
           <NotesEditor value={draft} onChange={handleChange} />
+          <AiContextPanel
+            entries={aiContext}
+            defaultExpanded={draft === ''}
+            onMoveToNotes={handleMoveToNotes}
+            onDelete={handleDeleteContext}
+          />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

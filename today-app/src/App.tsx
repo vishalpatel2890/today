@@ -9,6 +9,9 @@ import { DeferredView } from './views/DeferredView'
 import { TaskDndProvider } from './components/TaskDndProvider'
 import { ToastContainer } from './components/Toast'
 import { ToastProvider, useToast } from './contexts/ToastContext'
+import { AiContextProvider } from './contexts/AiContextContext'
+import { db } from './lib/db'
+import { restoreAiContext } from './lib/aiContext'
 import { useTasks } from './hooks/useTasks'
 import { useAuth } from './hooks/useAuth'
 import { useAutoSurface } from './hooks/useAutoSurface'
@@ -91,11 +94,21 @@ const AppContent = () => {
   }, [completeTask, undoCompleteTask, addToast])
 
   // No confirmation step: deleting is instant and can be undone
-  const handleDeleteTask = useCallback((id: string) => {
+  const handleDeleteTask = useCallback(async (id: string) => {
     const task = tasksRef.current.find(t => t.id === id)
     if (!task) return
     deleteTask(id)
-    addToast('Task deleted', { action: { label: 'Undo', onClick: () => insertTask(task) } })
+    // The server deletes a task's AI context with it, so undo has to bring back both
+    const aiContext = await db.aiContext.filter(entry => entry.task_id === id).toArray().catch(() => [])
+    addToast('Task deleted', {
+      action: {
+        label: 'Undo',
+        onClick: async () => {
+          await insertTask(task)
+          await restoreAiContext(aiContext)
+        },
+      },
+    })
   }, [deleteTask, insertTask, addToast])
 
   /** Change a task's date or category by dropping it somewhere, with a way back */
@@ -181,79 +194,81 @@ const AppContent = () => {
   }
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="mx-auto max-w-[600px] px-4 sm:px-6">
-        <Header
-          isLinked={isLinked}
-          email={user?.email}
-          onSyncClick={() => setIsLinkModalOpen(true)}
-          userId={user?.id ?? null}
-        />
-        <TaskDndProvider
-          onReorder={reorderTasks}
-          onMoveToTab={handleMoveToTab}
-          onMoveToCategory={handleMoveToCategory}
-        >
-          <TabBar
-            activeTab={activeTab}
-            counts={{
-              today: todayTasks.length,
-              tomorrow: tomorrowTasks.length,
-              deferred: deferredTasks.length,
-            }}
-            onTabChange={setActiveTab}
+    <AiContextProvider userId={user?.id ?? null}>
+      <div className="min-h-screen bg-background">
+        <div className="mx-auto max-w-[600px] px-4 sm:px-6">
+          <Header
+            isLinked={isLinked}
+            email={user?.email}
+            onSyncClick={() => setIsLinkModalOpen(true)}
+            userId={user?.id ?? null}
           />
-          {/* Rendered once local data is in, so the empty state doesn't flash */}
-          <main className="pb-24 pt-4">{isHydrated && renderView()}</main>
-        </TaskDndProvider>
-      </div>
-      {/* Toast notifications - AC-4.3.4: bottom-center, AC-4.3.7: stacked */}
-      <ToastContainer />
-      {/* Time tracking modal - Story 1.1, 1.2, Epic 4 sync */}
-      <TimeTrackingModal
-        isOpen={isTimeTrackingOpen}
-        onClose={() => setIsTimeTrackingOpen(false)}
-        tasks={tasks}
-        userId={user?.id ?? null}
-      />
-      {/* Mounted while open, so each opening starts fresh with current data */}
-      {/* Link email modal - AC-5.1.7 */}
-      {isLinkModalOpen && (
-        <LinkEmailModal
-          isOpen
-          onClose={() => setIsLinkModalOpen(false)}
-          onSubmit={linkEmail}
-          status={linkingStatus}
-          error={linkingError}
-          onReset={resetLinkingStatus}
-          otpStatus={otpStatus}
-          otpError={otpError}
-          pendingEmail={pendingEmail}
-          onVerifyOtp={verifyOtp}
-          onResendOtp={resendOtp}
-          onResetOtp={resetOtpStatus}
-        />
-      )}
-      {/* Time insights modal - Story 2.1, 3.3, data isolation fix */}
-      {isInsightsModalOpen && (
-        <TimeInsightsModal
-          isOpen
-          onClose={() => setIsInsightsModalOpen(false)}
+          <TaskDndProvider
+            onReorder={reorderTasks}
+            onMoveToTab={handleMoveToTab}
+            onMoveToCategory={handleMoveToCategory}
+          >
+            <TabBar
+              activeTab={activeTab}
+              counts={{
+                today: todayTasks.length,
+                tomorrow: tomorrowTasks.length,
+                deferred: deferredTasks.length,
+              }}
+              onTabChange={setActiveTab}
+            />
+            {/* Rendered once local data is in, so the empty state doesn't flash */}
+            <main className="pb-24 pt-4">{isHydrated && renderView()}</main>
+          </TaskDndProvider>
+        </div>
+        {/* Toast notifications - AC-4.3.4: bottom-center, AC-4.3.7: stacked */}
+        <ToastContainer />
+        {/* Time tracking modal - Story 1.1, 1.2, Epic 4 sync */}
+        <TimeTrackingModal
+          isOpen={isTimeTrackingOpen}
+          onClose={() => setIsTimeTrackingOpen(false)}
+          tasks={tasks}
           userId={user?.id ?? null}
-          tasks={tasks}
         />
-      )}
-      {/* Completed tasks modal - Story: Completed Tasks View (AC1-AC10) */}
-      {isCompletedModalOpen && (
-        <CompletedTasksModal
-          isOpen
-          onClose={() => setIsCompletedModalOpen(false)}
-          tasks={tasks}
-          onUncomplete={handleUncompleteTask}
-          onUpdateNotes={updateNotes}
-        />
-      )}
-    </div>
+        {/* Mounted while open, so each opening starts fresh with current data */}
+        {/* Link email modal - AC-5.1.7 */}
+        {isLinkModalOpen && (
+          <LinkEmailModal
+            isOpen
+            onClose={() => setIsLinkModalOpen(false)}
+            onSubmit={linkEmail}
+            status={linkingStatus}
+            error={linkingError}
+            onReset={resetLinkingStatus}
+            otpStatus={otpStatus}
+            otpError={otpError}
+            pendingEmail={pendingEmail}
+            onVerifyOtp={verifyOtp}
+            onResendOtp={resendOtp}
+            onResetOtp={resetOtpStatus}
+          />
+        )}
+        {/* Time insights modal - Story 2.1, 3.3, data isolation fix */}
+        {isInsightsModalOpen && (
+          <TimeInsightsModal
+            isOpen
+            onClose={() => setIsInsightsModalOpen(false)}
+            userId={user?.id ?? null}
+            tasks={tasks}
+          />
+        )}
+        {/* Completed tasks modal - Story: Completed Tasks View (AC1-AC10) */}
+        {isCompletedModalOpen && (
+          <CompletedTasksModal
+            isOpen
+            onClose={() => setIsCompletedModalOpen(false)}
+            tasks={tasks}
+            onUncomplete={handleUncompleteTask}
+            onUpdateNotes={updateNotes}
+          />
+        )}
+      </div>
+    </AiContextProvider>
   )
 }
 
