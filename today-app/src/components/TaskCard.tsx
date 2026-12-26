@@ -11,6 +11,9 @@ import type { Task, TaskNotes } from '../types'
 import type { TaskDragData } from './TaskDndProvider'
 import { UpdateModal } from './DeferModal'
 import { NotesModal } from './NotesModal'
+import { TaskNotesSummary } from './TaskNotesSummary'
+import { hasNotes as taskHasNotes } from '../lib/notes'
+import { useAiContext } from '../contexts/AiContextContext'
 import { useToast } from '../contexts/ToastContext'
 
 interface TaskCardProps {
@@ -62,6 +65,7 @@ export const TaskCard = memo(({
   const [isLeaving, setIsLeaving] = useState(false)
   const [openModal, setOpenModal] = useState<'update' | 'notes' | null>(null)
   const { addToast } = useToast()
+  const aiContext = useAiContext(task.id)
 
   const isBusy = isChecked || isLeaving
   const dragData = useMemo<TaskDragData>(
@@ -98,7 +102,6 @@ export const TaskCard = memo(({
 
   const handleNotesSave = (notes: TaskNotes | null) => {
     onNotesUpdate?.(task.id, notes)
-    addToast(notes ? 'Notes saved' : 'Notes cleared')
   }
 
   /** AC-1.2.1: Double-click opens notes, AC-1.2.3: but not on a button */
@@ -107,7 +110,7 @@ export const TaskCard = memo(({
     setOpenModal('notes')
   }
 
-  const hasNotes = !!task.notes?.items.length
+  const hasNotes = taskHasNotes(task.notes) || aiContext.length > 0
 
   return (
     <li
@@ -155,13 +158,23 @@ export const TaskCard = memo(({
               <Circle className="h-5 w-5" strokeWidth={2} />
             )}
           </button>
-          <span
-            className={`min-w-0 flex-1 break-words font-body text-base transition-colors ${
-              isChecked ? 'text-tertiary line-through' : 'text-foreground'
-            }`}
-          >
-            {task.text}
-          </span>
+          <div className="min-w-0 flex-1">
+            <span
+              className={`block break-words font-body text-base transition-colors ${
+                isChecked ? 'text-tertiary line-through' : 'text-foreground'
+              }`}
+            >
+              {task.text}
+            </span>
+            {onNotesUpdate && hasNotes && (
+              <TaskNotesSummary
+                notes={task.notes}
+                contextSources={aiContext.map(entry => entry.source)}
+                onOpen={() => setOpenModal('notes')}
+                onChange={handleNotesSave}
+              />
+            )}
+          </div>
           {badge && (
             <span className="flex-shrink-0 rounded bg-surface-muted px-2 py-0.5 text-xs text-muted-foreground">
               {badge}
@@ -214,7 +227,6 @@ export const TaskCard = memo(({
       {openModal === 'notes' && (
         <NotesModal
           task={task}
-          isOpen
           onClose={() => setOpenModal(null)}
           onSave={handleNotesSave}
         />

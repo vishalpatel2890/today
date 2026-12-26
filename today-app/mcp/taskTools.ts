@@ -1,11 +1,11 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { startOfDay, subDays } from 'date-fns'
 import { z } from 'zod'
-import { notesToText, parseNoteInput } from '../src/lib/notes'
+import { hasNotes, normalizeMarkdown, notesFromMarkdown, notesToMarkdown, setItemChecked } from '../src/lib/notes'
 import { computeReorder } from '../src/lib/reorder'
 import type { TaskChanges } from '../src/lib/taskRows'
 import { getTaskView } from '../src/lib/taskView'
-import type { Task, TaskNotes } from '../src/types'
+import type { Task } from '../src/types'
 import { taskDateSchema, type Calendar } from './dates'
 import { ADDS, CHANGES, DELETES, READS, reply } from './reply'
 import type { Store } from './store'
@@ -14,13 +14,9 @@ const taskId = z.guid().describe('Task id, from list_tasks')
 const taskText = z.string().trim().min(1)
 const notesText = z
   .string()
-  .describe('One item per line: "- bullet", "[ ] to do", "[x] done", a URL alone on its line, or plain text')
+  .describe('Markdown. Use "- [ ] to do" and "- [x] done" for checklists; headings, lists, links and tables also work')
 
-/** Empty notes are stored as no notes */
-const parseNotes = (text: string): TaskNotes | null => {
-  const notes = parseNoteInput(text.trim())
-  return notes.items.length > 0 ? notes : null
-}
+const parseNotes = (text: string) => notesFromMarkdown(normalizeMarkdown(text.trim()))
 
 export const registerTaskTools = (server: McpServer, store: Store, calendar: Calendar) => {
   const viewOf = (task: Task) => getTaskView(task, calendar.inZone)
@@ -32,13 +28,13 @@ export const registerTaskTools = (server: McpServer, store: Store, calendar: Cal
     date: task.deferredTo && calendar.toDay(task.deferredTo),
     category: task.category,
     completed_at: task.completedAt,
-    has_notes: !!task.notes?.items.length,
+    has_notes: hasNotes(task.notes),
   })
 
   const describeInFull = (task: Task) => ({
     ...summarize(task),
     created_at: task.createdAt,
-    notes: task.notes && notesToText(task.notes),
+    notes: task.notes && notesToMarkdown(task.notes),
     checklist: (task.notes?.items ?? [])
       .filter(item => item.type === 'checklist')
       .map(item => ({ item_id: item.id, text: item.value, checked: !!item.checked })),
@@ -70,7 +66,7 @@ export const registerTaskTools = (server: McpServer, store: Store, calendar: Cal
       if (taskView === 'completed' && new Date(task.completedAt!) < since) return false
       if (category !== undefined && (task.category?.toLowerCase() ?? null) !== (category?.toLowerCase() ?? null)) return false
       if (!needle) return true
-      return `${task.text}\n${task.notes ? notesToText(task.notes) : ''}`.toLowerCase().includes(needle)
+      return `${task.text}\n${notesToMarkdown(task.notes)}`.toLowerCase().includes(needle)
     })
     if (view === 'completed') {
       matches.sort((a, b) => Date.parse(b.completedAt!) - Date.parse(a.completedAt!))
@@ -209,12 +205,7 @@ export const registerTaskTools = (server: McpServer, store: Store, calendar: Cal
     if (!notes?.items.some(item => item.id === item_id && item.type === 'checklist')) {
       throw new Error(`This task has no checklist item with id ${item_id}`)
     }
-    return reply(describeInFull(await store.updateTask(id, {
-      notes: {
-        items: notes.items.map(item => (item.id === item_id ? { ...item, checked } : item)),
-        updatedAt: new Date().toISOString(),
-      },
-    })))
+    return reply(describeInFull(await store.updateTask(id, { notes: setItemChecked(notes, item_id, checked) })))
   })
 
   server.registerTool('list_categories', {

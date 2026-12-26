@@ -1,210 +1,169 @@
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import X from 'lucide-react/dist/esm/icons/x'
-import Pencil from 'lucide-react/dist/esm/icons/pencil'
 import type { Task, TaskNotes } from '../types'
-import { notesToText, parseNoteInput } from '../lib/notes'
+import { useToast } from '../contexts/ToastContext'
+import { normalizeMarkdown, notesFromMarkdown, notesToMarkdown } from '../lib/notes'
+import { useAiContext } from '../contexts/AiContextContext'
+import { deleteAiContext, restoreAiContext } from '../lib/aiContext'
+import type { LocalAiContext } from '../lib/db'
+import { AiContextPanel } from './AiContextPanel'
 import { NotesEditor } from './NotesEditor'
-import { NotesDisplay } from './NotesDisplay'
 
 interface NotesModalProps {
   task: Task
-  isOpen: boolean
   onClose: () => void
   onSave: (notes: TaskNotes | null) => void
 }
 
+const SAVE_DELAY_MS = 600
+
 /**
- * NotesModal - Modal for viewing and editing task notes
- * AC #1-3: URLs render as clickable chips with website name
- * AC #4-5: Checklist checkboxes toggle and persist
- * AC #6: All note types render correctly
- * AC #7: Empty notes don't create bad data
+ * NotesModal - a task's notes, always editable and saved while typing.
+ * Mount it to open it; anything unsaved is saved when it goes away.
  */
-export const NotesModal = ({ task, isOpen, onClose, onSave }: NotesModalProps) => {
-  const [notesContent, setNotesContent] = useState('')
-  const [isEditing, setIsEditing] = useState(false)
-  const [currentNotes, setCurrentNotes] = useState<TaskNotes | null>(null)
+export const NotesModal = ({ task, onClose, onSave }: NotesModalProps) => {
+  const { addToast } = useToast()
+  const aiContext = useAiContext(task.id)
+  const [draft, setDraft] = useState(() => notesToMarkdown(task.notes))
+  const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
 
-  // Initialize state from task when modal opens
+  const originalRef = useRef(task.notes)
+  /** The version the draft is based on */
+  const baseRef = useRef(draft)
+  /** Typed but not saved yet */
+  const pendingRef = useRef<string | null>(null)
+  /** Our own saves, which come back through sync and can arrive late */
+  const ownSavesRef = useRef(new Set<string>())
+  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const callbacksRef = useRef({ onSave, addToast })
   useEffect(() => {
-    if (isOpen) {
-      setCurrentNotes(task.notes)
-      // Start in view mode if notes exist, edit mode if empty
-      const hasNotes = task.notes && task.notes.items.length > 0
-      setIsEditing(!hasNotes)
+    callbacksRef.current = { onSave, addToast }
+  }, [onSave, addToast])
 
-      // Convert stored notes back to editable text format
-      if (hasNotes) {
-        const text = notesToText(task.notes!)
-        setNotesContent(text)
-      } else {
-        setNotesContent('')
+  const saveNow = useCallback(() => {
+    clearTimeout(timerRef.current)
+    const markdown = pendingRef.current
+    if (markdown === null) return
+    pendingRef.current = null
+    baseRef.current = markdown
+    const notes = notesFromMarkdown(markdown)
+    if (notes) ownSavesRef.current.add(notes.updatedAt)
+    callbacksRef.current.onSave(notes)
+    setStatus('saved')
+  }, [])
+
+  const handleChange = useCallback((markdown: string) => {
+    pendingRef.current = markdown
+    setDraft(markdown)
+    setStatus('saving')
+    clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(saveNow, SAVE_DELAY_MS)
+  }, [saveNow])
+
+  // Take over changes made elsewhere (another device, an AI) while the notes are open
+  useEffect(() => {
+    if (task.notes && ownSavesRef.current.has(task.notes.updatedAt)) return
+    const remote = notesToMarkdown(task.notes)
+    const base = baseRef.current
+    if (remote === base) return
+    baseRef.current = remote
+
+    if (pendingRef.current === null) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setDraft(remote)
+    } else if (remote.startsWith(base)) {
+      // Text was added at the end while the user was typing: keep both
+      handleChange(pendingRef.current + remote.slice(base.length))
+    }
+    // Otherwise both changed the same text, and what the user is typing wins
+  }, [task.notes, handleChange])
+
+  const handleMoveToNotes = async (entry: LocalAiContext) => {
+    handleChange([draft, normalizeMarkdown(entry.markdown)].filter(Boolean).join('\n\n'))
+    // Saved first, so the text is never only in memory
+    saveNow()
+    await deleteAiContext(entry.id)
+  }
+
+  const handleDeleteContext = async (entry: LocalAiContext) => {
+    await deleteAiContext(entry.id)
+    addToast('Context deleted', { action: { label: 'Undo', onClick: () => restoreAiContext([entry]) } })
+  }
+
+  // Leaving the app or closing the notes must not lose the last words typed
+  useEffect(() => {
+    const original = originalRef.current
+    const ownSaves = ownSavesRef.current
+    const saveWhenHidden = () => {
+      if (document.visibilityState === 'hidden') saveNow()
+    }
+    document.addEventListener('visibilitychange', saveWhenHidden)
+    window.addEventListener('pagehide', saveNow)
+
+    return () => {
+      document.removeEventListener('visibilitychange', saveWhenHidden)
+      window.removeEventListener('pagehide', saveNow)
+      const wasCleared = notesToMarkdown(original) !== '' && (pendingRef.current ?? baseRef.current) === ''
+      const isOwnChange = pendingRef.current !== null || ownSaves.size > 0
+      saveNow()
+      if (wasCleared && isOwnChange) {
+        const { onSave, addToast } = callbacksRef.current
+        addToast('Notes cleared', {
+          action: {
+            label: 'Undo',
+            onClick: () => onSave(notesFromMarkdown(notesToMarkdown(original))),
+          },
+        })
       }
     }
-    // Only when opening: a background sync replaces `task`, which must not discard typing
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen])
-
-  // Handle checkbox toggle in view mode (AC #4, #5)
-  const handleCheckboxToggle = (itemId: string, checked: boolean) => {
-    if (!currentNotes) return
-
-    const updatedItems = currentNotes.items.map(item =>
-      item.id === itemId ? { ...item, checked } : item
-    )
-
-    const updatedNotes: TaskNotes = {
-      items: updatedItems,
-      updatedAt: new Date().toISOString()
-    }
-
-    setCurrentNotes(updatedNotes)
-    // Immediately persist checkbox toggle
-    onSave(updatedNotes)
-  }
-
-  // Switch to edit mode
-  const handleEditClick = () => {
-    // Sync current notes state to text content before editing
-    if (currentNotes && currentNotes.items.length > 0) {
-      const text = notesToText(currentNotes)
-      setNotesContent(text)
-    }
-    setIsEditing(true)
-  }
-
-  // Handle save action (AC #7: empty check)
-  const handleSave = () => {
-    const trimmedContent = notesContent.trim()
-
-    if (!trimmedContent) {
-      onSave(null)
-      setCurrentNotes(null)
-    } else {
-      const parsedNotes = parseNoteInput(trimmedContent)
-      onSave(parsedNotes)
-      setCurrentNotes(parsedNotes)
-    }
-    setIsEditing(false)
-  }
-
-  // Handle cancel in edit mode
-  const handleCancelEdit = () => {
-    // Restore from current notes
-    if (currentNotes && currentNotes.items.length > 0) {
-      const text = notesToText(currentNotes)
-      setNotesContent(text)
-      setIsEditing(false)
-    } else {
-      // No notes to restore, close modal
-      onClose()
-    }
-  }
-
-  const hasNotes = currentNotes && currentNotes.items.length > 0
+  }, [saveNow])
 
   return (
-    <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
+    <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 data-[state=open]:animate-fade-in" />
         <Dialog.Content
-          className="fixed left-0 right-0 z-50 w-full rounded-t-2xl bg-surface p-6 shadow-lg focus:outline-none data-[state=open]:animate-slide-up bottom-0 md:left-1/2 md:right-auto md:-translate-x-1/2 md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-lg md:rounded-lg max-h-[90dvh] overflow-y-auto"
+          className="fixed bottom-0 left-0 right-0 z-50 flex h-[85dvh] w-full flex-col rounded-t-2xl bg-surface p-4 shadow-lg focus:outline-none data-[state=open]:animate-slide-up sm:p-6 md:bottom-auto md:left-1/2 md:right-auto md:top-1/2 md:h-[min(640px,85dvh)] md:max-w-2xl md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-lg"
           aria-describedby={undefined}
+          // The editor decides whether to take the focus
+          onOpenAutoFocus={(e) => {
+            e.preventDefault()
+            if (draft !== '') (e.currentTarget as HTMLElement).focus()
+          }}
+          // Capture, because the editor would insert a line break
+          onKeyDownCapture={(e) => {
+            if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey)) return
+            e.preventDefault()
+            e.stopPropagation()
+            onClose()
+          }}
         >
-          <div className="flex items-center justify-between mb-4">
-            <Dialog.Title className="font-display text-lg font-semibold text-foreground">
-              Notes
+          <div className="mb-2 flex items-start gap-3">
+            <Dialog.Title className="line-clamp-2 min-w-0 flex-1 break-words font-display text-lg font-semibold text-foreground">
+              {task.text}
+              <span className="sr-only"> notes</span>
             </Dialog.Title>
-            <div className="flex items-center gap-2">
-              {!isEditing && hasNotes && (
-                <button
-                  type="button"
-                  onClick={handleEditClick}
-                  className="rounded-full p-1 text-muted-foreground hover:bg-surface-muted hover:text-foreground transition-colors"
-                  aria-label="Edit notes"
-                >
-                  <Pencil className="h-5 w-5" />
-                </button>
-              )}
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  className="rounded-full p-1 text-muted-foreground hover:bg-surface-muted hover:text-foreground transition-colors"
-                  aria-label="Close"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </Dialog.Close>
-            </div>
+            <span role="status" className="mt-1 text-xs text-muted-foreground">
+              {status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : ''}
+            </span>
+            <Dialog.Close asChild>
+              <button
+                type="button"
+                className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-surface-muted hover:text-foreground"
+                aria-label="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </Dialog.Close>
           </div>
-
-          <div className="mb-4">
-            <p className="text-sm text-muted-foreground truncate">{task.text}</p>
-          </div>
-
-          {isEditing ? (
-            <>
-              <NotesEditor
-                value={notesContent}
-                onChange={setNotesContent}
-              />
-
-              <div className="mt-2 text-xs text-muted-foreground">
-                <p>Format: <code className="bg-surface-muted px-1 rounded">- bullet</code>, <code className="bg-surface-muted px-1 rounded">[ ] checklist</code>, <code className="bg-surface-muted px-1 rounded">[x] checked</code>, <code className="bg-surface-muted px-1 rounded">https://...</code></p>
-              </div>
-
-              {/* Edit Mode Action Buttons */}
-              <div className="mt-6 flex gap-3">
-                <button
-                  type="button"
-                  onClick={handleCancelEdit}
-                  className="flex-1 py-2 px-4 text-sm font-medium rounded-md border border-border bg-surface text-foreground hover:bg-surface-muted transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  className="flex-1 py-2 px-4 text-sm font-medium rounded-md bg-primary text-white hover:bg-primary/90 transition-colors"
-                >
-                  Save
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              {/* View Mode - Display formatted notes */}
-              <div className="min-h-[150px] max-h-[300px] overflow-y-auto rounded-md border border-border bg-background px-3 py-3">
-                {hasNotes ? (
-                  <NotesDisplay
-                    notes={currentNotes!}
-                    onCheckboxToggle={handleCheckboxToggle}
-                  />
-                ) : (
-                  <p className="text-muted-foreground italic">No notes yet. Click Edit to add notes.</p>
-                )}
-              </div>
-
-              {/* View Mode Action Buttons */}
-              <div className="mt-6 flex gap-3">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="flex-1 py-2 px-4 text-sm font-medium rounded-md border border-border bg-surface text-foreground hover:bg-surface-muted transition-colors"
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  onClick={handleEditClick}
-                  className="flex-1 py-2 px-4 text-sm font-medium rounded-md bg-primary text-white hover:bg-primary/90 transition-colors"
-                >
-                  Edit
-                </button>
-              </div>
-            </>
-          )}
+          <NotesEditor value={draft} onChange={handleChange} />
+          <AiContextPanel
+            entries={aiContext}
+            defaultExpanded={draft === ''}
+            onMoveToNotes={handleMoveToNotes}
+            onDelete={handleDeleteContext}
+          />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

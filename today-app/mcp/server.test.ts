@@ -190,8 +190,16 @@ describe('tasks', () => {
   it('edits notes and checklist items', async () => {
     const { id } = await add('Task')
     const { checklist } = await call('set_notes', { id, notes: '[ ] one\n[x] two' })
-    expect(await call('check_item', { id, item_id: checklist[0].item_id })).toMatchObject({ notes: '[x] one\n[x] two' })
+    expect(await call('check_item', { id, item_id: checklist[0].item_id })).toMatchObject({ notes: '- [x] one\n- [x] two' })
     await expect(call('check_item', { id, item_id: 'nope' })).rejects.toThrow('no checklist item')
+    // Formatting survives, and ids stay valid from one call to the next
+    const plan = '## Plan\n\n- [ ] **one**\n- [ ] two\n\n| a |\n| --- |\n| b |'
+    const { checklist: items } = await call('set_notes', { id, notes: plan })
+    await call('check_item', { id, item_id: items[1].item_id })
+    expect(await call('check_item', { id, item_id: items[0].item_id })).toMatchObject({ notes: plan.replaceAll('[ ]', '[x]') })
+    // Notes saved by app versions without Markdown
+    fake.tables.tasks[0].notes = { items: [{ id: 'old', type: 'checklist', value: 'old', checked: false }], updatedAt: '' }
+    expect(await call('check_item', { id, item_id: 'old' })).toMatchObject({ notes: '- [x] old' })
     await call('set_notes', { id, notes: '' })
     expect(fake.tables.tasks[0].notes).toBeNull()
   })

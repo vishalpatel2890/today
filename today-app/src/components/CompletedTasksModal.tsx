@@ -81,7 +81,8 @@ export const CompletedTasksModal = ({
   onUpdateNotes,
 }: CompletedTasksModalProps) => {
   // State for viewing notes
-  const [notesTask, setNotesTask] = useState<Task | null>(null)
+  const [notesTaskId, setNotesTaskId] = useState<string | null>(null)
+  const notesTask = tasks.find(task => task.id === notesTaskId)
 
   // Filter to last 14 days and group by date (AC2, AC3)
   const groupedTasks = useMemo(() => {
@@ -117,13 +118,13 @@ export const CompletedTasksModal = ({
 
   // Handle viewing notes
   const handleViewNotes = (task: Task) => {
-    setNotesTask(task)
+    setNotesTaskId(task.id)
   }
 
   // Handle saving notes
   const handleSaveNotes = (notes: TaskNotes | null) => {
-    if (notesTask) {
-      onUpdateNotes(notesTask.id, notes)
+    if (notesTaskId) {
+      onUpdateNotes(notesTaskId, notes)
     }
   }
 
@@ -199,8 +200,7 @@ export const CompletedTasksModal = ({
       {notesTask && (
         <NotesModal
           task={notesTask}
-          isOpen={notesTask !== null}
-          onClose={() => setNotesTask(null)}
+          onClose={() => setNotesTaskId(null)}
           onSave={handleSaveNotes}
         />
       )}
