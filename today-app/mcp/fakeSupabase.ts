@@ -1,10 +1,11 @@
-/** In-memory stand-in for the Supabase REST and auth endpoints the MCP server uses (tests only) */
-export type Row = Record<string, unknown> & { id: string }
-type Table = 'tasks' | 'categories' | 'time_entries'
+/** In-memory stand-in for the Supabase endpoints the MCP server uses (tests only) */
+export type Row = Record<string, unknown> & { id?: string }
+type Table = 'tasks' | 'categories' | 'time_entries' | 'active_timers'
 
 export const USER_ID = '11111111-1111-4111-8111-111111111111'
 export const EMAIL = 'me@example.com'
-export const OTP = '123456'
+export const TOKEN = 'valid-token'
+export const TIME_ZONE = 'America/Los_Angeles'
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(status === 204 ? null : JSON.stringify(body), {
@@ -12,43 +13,20 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
     headers: { 'content-type': 'application/json', ...headers },
   })
 
-const base64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
-
-const createSession = () => {
-  const expires_at = Math.floor(Date.now() / 1000) + 3600
-  return {
-    access_token: `${base64url({ alg: 'HS256', typ: 'JWT' })}.${base64url({ sub: USER_ID, exp: expires_at })}.c2ln`,
-    refresh_token: 'refresh',
-    token_type: 'bearer',
-    expires_in: 3600,
-    expires_at,
-    user: { id: USER_ID, email: EMAIL, aud: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '' },
-  }
-}
-
 export const createFakeSupabase = (maxRows = 1000) => {
-  const tables: Record<Table, Row[]> = { tasks: [], categories: [], time_entries: [] }
-  const requests: string[] = []
-
-  const auth = (path: string, body: Record<string, unknown>) => {
-    if (path === 'otp') {
-      return body.email === EMAIL
-        ? json({})
-        : json({ code: 422, error_code: 'otp_disabled', msg: 'Signups not allowed for otp' }, 422)
-    }
-    if (path === 'verify' && body.token === OTP) return json(createSession())
-    if (path === 'token' && body.refresh_token === 'refresh') return json(createSession())
-    if (path === 'logout') return json(null, 204)
-    return json({ code: 403, error_code: 'otp_expired', msg: 'Token has expired or is invalid' }, 403)
-  }
+  const tables: Record<Table, Row[]> = { tasks: [], categories: [], time_entries: [], active_timers: [] }
+  const user = { id: USER_ID, email: EMAIL, is_anonymous: false, user_metadata: { time_zone: TIME_ZONE } as Record<string, unknown> }
 
   const handle = async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
-    requests.push(`${request.method} ${url.pathname}${url.search}`)
     const text = await request.text()
     const body = text ? JSON.parse(text) : {}
     const [, api, , name] = url.pathname.split('/')
-    if (api === 'auth') return auth(name, body)
+    const isSignedIn = request.headers.get('authorization') === `Bearer ${TOKEN}`
+    if (api === 'auth') {
+      return isSignedIn ? json(user) : json({ code: 403, error_code: 'bad_jwt', msg: 'invalid JWT' }, 403)
+    }
+    if (!isSignedIn) return json({ code: 'PGRST301', message: 'JWT invalid' }, 401)
 
     const table = tables[name as Table]
     const wantsObject = request.headers.get('accept')?.includes('vnd.pgrst.object')
@@ -63,7 +41,7 @@ export const createFakeSupabase = (maxRows = 1000) => {
     }
 
     if (request.method === 'POST') {
-      if (table.some(row => row.id === body.id)) {
+      if (table.some(row => (name === 'active_timers' ? row.user_id === body.user_id : row.id === body.id))) {
         return json({ code: '23505', message: 'duplicate key' }, 409)
       }
       if (name === 'time_entries' && body.task_id && !tables.tasks.some(t => t.id === body.task_id)) {
@@ -101,5 +79,5 @@ export const createFakeSupabase = (maxRows = 1000) => {
   }
 
   const fetch: typeof globalThis.fetch = (input, init) => handle(new Request(input, init))
-  return { tables, requests, fetch, handle }
+  return { tables, user, fetch, handle }
 }

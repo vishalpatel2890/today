@@ -1,12 +1,12 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { parseISO, startOfDay, subDays } from 'date-fns'
+import { startOfDay, subDays } from 'date-fns'
 import { z } from 'zod'
 import { notesToText, parseNoteInput } from '../src/lib/notes'
 import { computeReorder } from '../src/lib/reorder'
 import type { TaskChanges } from '../src/lib/taskRows'
 import { getTaskView } from '../src/lib/taskView'
 import type { Task, TaskNotes } from '../src/types'
-import { taskDateSchema, toDay, toDeferredTo } from './dates'
+import { taskDateSchema, type Calendar } from './dates'
 import { ADDS, CHANGES, DELETES, READS, reply } from './reply'
 import type { Store } from './store'
 
@@ -16,36 +16,38 @@ const notesText = z
   .string()
   .describe('One item per line: "- bullet", "[ ] to do", "[x] done", a URL alone on its line, or plain text')
 
-const summarize = (task: Task) => ({
-  id: task.id,
-  text: task.text,
-  view: getTaskView(task),
-  date: task.deferredTo && toDay(task.deferredTo),
-  category: task.category,
-  completed_at: task.completedAt,
-  has_notes: !!task.notes?.items.length,
-})
-
-const describeInFull = (task: Task) => ({
-  ...summarize(task),
-  created_at: task.createdAt,
-  notes: task.notes && notesToText(task.notes),
-  checklist: (task.notes?.items ?? [])
-    .filter(item => item.type === 'checklist')
-    .map(item => ({ item_id: item.id, text: item.value, checked: !!item.checked })),
-})
-
 /** Empty notes are stored as no notes */
 const parseNotes = (text: string): TaskNotes | null => {
   const notes = parseNoteInput(text.trim())
   return notes.items.length > 0 ? notes : null
 }
 
-/** The list a task is displayed in; Deferred has one per category */
-const isInSameList = (a: Task) => (b: Task) =>
-  getTaskView(a) === getTaskView(b) && (getTaskView(a) !== 'deferred' || a.category === b.category)
+export const registerTaskTools = (server: McpServer, store: Store, calendar: Calendar) => {
+  const viewOf = (task: Task) => getTaskView(task, calendar.inZone)
 
-export const registerTaskTools = (server: McpServer, store: Store) => {
+  const summarize = (task: Task) => ({
+    id: task.id,
+    text: task.text,
+    view: viewOf(task),
+    date: task.deferredTo && calendar.toDay(task.deferredTo),
+    category: task.category,
+    completed_at: task.completedAt,
+    has_notes: !!task.notes?.items.length,
+  })
+
+  const describeInFull = (task: Task) => ({
+    ...summarize(task),
+    created_at: task.createdAt,
+    notes: task.notes && notesToText(task.notes),
+    checklist: (task.notes?.items ?? [])
+      .filter(item => item.type === 'checklist')
+      .map(item => ({ item_id: item.id, text: item.value, checked: !!item.checked })),
+  })
+
+  /** The list a task is displayed in; Deferred has one per category */
+  const isInSameList = (a: Task) => (b: Task) =>
+    viewOf(a) === viewOf(b) && (viewOf(a) !== 'deferred' || a.category === b.category)
+
   server.registerTool('list_tasks', {
     title: 'List tasks',
     description:
@@ -60,12 +62,12 @@ export const registerTaskTools = (server: McpServer, store: Store) => {
     annotations: READS,
   }, async ({ view, category, search, completed_within_days, limit }) => {
     const needle = search?.toLowerCase()
-    const since = subDays(startOfDay(new Date()), completed_within_days)
+    const since = subDays(startOfDay(calendar.now()), completed_within_days)
 
     const matches = (await store.listTasks()).filter(task => {
-      const taskView = getTaskView(task)
+      const taskView = viewOf(task)
       if (view === 'active' ? taskView === 'completed' : taskView !== view) return false
-      if (taskView === 'completed' && parseISO(task.completedAt!) < since) return false
+      if (taskView === 'completed' && new Date(task.completedAt!) < since) return false
       if (category !== undefined && (task.category?.toLowerCase() ?? null) !== (category?.toLowerCase() ?? null)) return false
       if (!needle) return true
       return `${task.text}\n${task.notes ? notesToText(task.notes) : ''}`.toLowerCase().includes(needle)
@@ -98,7 +100,7 @@ export const registerTaskTools = (server: McpServer, store: Store) => {
       id: crypto.randomUUID(),
       text,
       createdAt: new Date().toISOString(),
-      deferredTo: toDeferredTo(date),
+      deferredTo: calendar.toDeferredTo(date),
       category: category ? (await store.ensureCategory(category)).name : null,
       completedAt: null,
       notes: notes ? parseNotes(notes) : null,
@@ -118,7 +120,7 @@ export const registerTaskTools = (server: McpServer, store: Store) => {
   }, async ({ id, text, date, category }) => {
     const changes: TaskChanges = {}
     if (text !== undefined) changes.text = text
-    if (date !== undefined) changes.deferredTo = toDeferredTo(date)
+    if (date !== undefined) changes.deferredTo = calendar.toDeferredTo(date)
     if (category !== undefined) {
       // Checked first, so a wrong id doesn't leave a new category behind
       await store.getTask(id)
@@ -151,7 +153,7 @@ export const registerTaskTools = (server: McpServer, store: Store) => {
     if (!task.completedAt) throw new Error('This task is not completed')
     return reply(summarize(await store.updateTask(id, {
       completedAt: null,
-      ...(keep_date ? {} : { deferredTo: toDeferredTo('today') }),
+      ...(keep_date ? {} : { deferredTo: calendar.toDeferredTo('today') }),
     })))
   })
 

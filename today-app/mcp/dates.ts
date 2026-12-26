@@ -1,4 +1,5 @@
-import { addDays, format, isValid, parseISO, startOfDay } from 'date-fns'
+import { tz } from '@date-fns/tz'
+import { addDays, constructNow, format, isValid, parseISO, startOfDay } from 'date-fns'
 import { z } from 'zod'
 
 const isCalendarDay = (value: string) =>
@@ -15,24 +16,53 @@ export const taskDateSchema = z
   )
   .describe('"today", "tomorrow", "someday" (no date) or YYYY-MM-DD')
 
-/** The stored form: the start of that day in local time, or null for no date */
-export const toDeferredTo = (value: string): string | null => {
-  if (value === 'someday') return null
-  const today = startOfDay(new Date())
-  if (value === 'today') return today.toISOString()
-  if (value === 'tomorrow') return addDays(today, 1).toISOString()
-  return parseISO(value).toISOString()
-}
-
-export const toDay = (iso: string): string => format(parseISO(iso), 'yyyy-MM-dd')
-
-/** Entries without a real start time begin at midnight, as in the app's manual entry form */
-export const spanOnDay = (date: string, duration: number) => {
-  const start = startOfDay(parseISO(date))
-  return {
-    date,
-    duration,
-    start_time: start.toISOString(),
-    end_time: new Date(start.getTime() + duration).toISOString(),
+export const isTimeZone = (value: unknown): value is string => {
+  try {
+    return typeof value === 'string' && !!new Intl.DateTimeFormat('en', { timeZone: value })
+  } catch {
+    return false
   }
 }
+
+/** Dates in a time zone print with its offset; everything is stored in UTC */
+const toUtc = (date: Date) => new Date(date.getTime()).toISOString()
+
+/** Calendar days as the user sees them. The server itself runs in UTC. */
+export const createCalendar = (timeZone: string) => {
+  const inZone = { in: tz(timeZone) }
+  const now = () => constructNow(inZone.in)
+  const parse = (value: string) => parseISO(value, inZone)
+  const toDay = (iso: string) => format(parse(iso), 'yyyy-MM-dd')
+
+  return {
+    timeZone,
+    /** Option for date-fns functions, and for the app's functions that use them */
+    inZone,
+    now,
+    parse,
+    toDay,
+    today: () => format(now(), 'yyyy-MM-dd'),
+
+    /** The stored form of a task date: the start of that day, or null for no date */
+    toDeferredTo: (value: string): string | null => {
+      if (value === 'someday') return null
+      const today = startOfDay(now())
+      if (value === 'today') return toUtc(today)
+      if (value === 'tomorrow') return toUtc(addDays(today, 1))
+      return toUtc(parse(value))
+    },
+
+    /** Entries without a real start time begin at midnight, as in the app's manual entry form */
+    spanOnDay: (date: string, duration: number) => {
+      const start = parse(date).getTime()
+      return {
+        date,
+        duration,
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(start + duration).toISOString(),
+      }
+    },
+  }
+}
+
+export type Calendar = ReturnType<typeof createCalendar>

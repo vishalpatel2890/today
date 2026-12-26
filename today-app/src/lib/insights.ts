@@ -1,4 +1,4 @@
-import { format, startOfWeek, isWithinInterval, parseISO, startOfDay, endOfDay } from 'date-fns'
+import { format, startOfWeek, isWithinInterval, parseISO, startOfDay, endOfDay, constructNow, type ContextOptions } from 'date-fns'
 import type { TimeEntry, TimeInsights, DatePreset, DateRange } from '../types/timeTracking'
 import { getDateRangeForPreset } from './timeFormatters'
 
@@ -21,10 +21,18 @@ export interface InsightFilters {
   taskCategories?: Map<string, string | null>
 }
 
-/** Aggregate time entries, after applying the filters */
-export function computeInsights(entries: TimeEntry[], filters?: InsightFilters): TimeInsights {
-  const today = format(new Date(), 'yyyy-MM-dd')
-  const weekStart = format(startOfWeek(new Date(), { weekStartsOn: 0 }), 'yyyy-MM-dd')
+/**
+ * Aggregate time entries, after applying the filters.
+ * Days are in local time unless `options` has another time zone.
+ */
+export function computeInsights(
+  entries: TimeEntry[],
+  filters?: InsightFilters,
+  options?: ContextOptions<Date>
+): TimeInsights {
+  const now = constructNow(options?.in)
+  const today = format(now, 'yyyy-MM-dd')
+  const weekStart = format(startOfWeek(now, { weekStartsOn: 0 }), 'yyyy-MM-dd')
 
   // Determine active date range filter
   // Priority: customRange (when datePreset is null) > datePreset
@@ -34,12 +42,12 @@ export function computeInsights(entries: TimeEntry[], filters?: InsightFilters):
   if (filters?.customRange && !filters.datePreset) {
     // Custom range takes precedence when preset is null
     dateRange = {
-      start: startOfDay(filters.customRange.start),
-      end: endOfDay(filters.customRange.end),
+      start: startOfDay(filters.customRange.start, options),
+      end: endOfDay(filters.customRange.end, options),
     }
   } else if (filters?.datePreset) {
     // Use preset filter
-    dateRange = getDateRangeForPreset(filters.datePreset)
+    dateRange = getDateRangeForPreset(filters.datePreset, options)
   }
 
   // Apply date filter first

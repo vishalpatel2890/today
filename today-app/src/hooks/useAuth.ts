@@ -127,6 +127,19 @@ export function useAuth() {
   const isAnonymous = user?.is_anonymous ?? true
   const isLinked = !isAnonymous && !!user?.email
 
+  // Save the time zone with the account, so the MCP server knows when "today" is
+  const timeZoneSavedForRef = useRef<string | null>(null)
+  useEffect(() => {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (!user || !isLinked || !timeZone || user.user_metadata?.time_zone === timeZone) return
+    // The user object is replaced several times while signing in; once per launch is enough
+    if (timeZoneSavedForRef.current === user.id) return
+    timeZoneSavedForRef.current = user.id
+    supabase.auth.updateUser({ data: { time_zone: timeZone } }).catch(err => {
+      console.error('[Today] Auth: failed to save time zone', err)
+    })
+  }, [isLinked, user])
+
   // Link email to anonymous account via OTP
   // If email already exists or no session, sign in with OTP instead
   const linkEmail = useCallback(async (email: string) => {

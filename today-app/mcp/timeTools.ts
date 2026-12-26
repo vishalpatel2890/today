@@ -1,26 +1,16 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { endOfDay, format, isWithinInterval, parseISO, startOfDay } from 'date-fns'
+import { endOfDay, isWithinInterval, startOfDay } from 'date-fns'
 import { z } from 'zod'
 import { computeInsights, type InsightFilters } from '../src/lib/insights'
 import { formatDurationSummary, getDateRangeForPreset } from '../src/lib/timeFormatters'
-import type { ActiveSession, TimeEntry } from '../src/types/timeTracking'
-import { daySchema, spanOnDay } from './dates'
-import type { FileStore } from './files'
+import type { TimeEntry } from '../src/types/timeTracking'
+import { daySchema, type Calendar } from './dates'
 import { ADDS, CHANGES, DELETES, READS, reply } from './reply'
-import type { Store } from './store'
-
-/** entryId is chosen at the start, so stopping twice can never save the session twice */
-type Timer = ActiveSession & { entryId: string }
-
-const timerFile = (userId: string) => `timer-${userId}.json`
+import type { Store, Timer } from './store'
 
 const entryId = z.guid().describe('Time entry id, from list_time_entries')
 const trackedTaskId = z.guid().describe('Task id, from list_tasks')
 const minutes = z.number().int().min(1).max(23 * 60 + 59).describe('Duration in minutes')
-const pastDay = daySchema.refine(
-  day => day <= format(new Date(), 'yyyy-MM-dd'),
-  'The date cannot be in the future'
-)
 
 const periodInputs = {
   period: z.enum(['today', 'yesterday', 'week', 'month', 'all']).default('week')
@@ -30,16 +20,6 @@ const periodInputs = {
 }
 
 type Period = { period: 'today' | 'yesterday' | 'week' | 'month' | 'all'; from?: string; to?: string }
-
-const periodToFilters = ({ period, from, to }: Period): InsightFilters => {
-  if (!from && !to) return { datePreset: period }
-  const customRange = {
-    start: from ? parseISO(from) : new Date(0),
-    end: to ? parseISO(to) : new Date(),
-  }
-  if (startOfDay(customRange.start) > endOfDay(customRange.end)) throw new Error('"from" is after "to"')
-  return { datePreset: null, customRange }
-}
 
 const summarize = (entry: TimeEntry) => ({
   id: entry.id,
@@ -52,18 +32,29 @@ const summarize = (entry: TimeEntry) => ({
   minutes: Math.round(entry.duration / 60_000),
 })
 
-export const registerTimeTools = (server: McpServer, store: Store, files: FileStore) => {
-  const readTimer = async (): Promise<Timer | null> => {
-    const raw = files.read(timerFile(await store.userId()))
-    return raw ? (JSON.parse(raw) as Timer) : null
+export const registerTimeTools = (server: McpServer, store: Store, calendar: Calendar) => {
+  const periodToFilters = ({ period, from, to }: Period): InsightFilters => {
+    if (!from && !to) return { datePreset: period }
+    const customRange = {
+      start: from ? calendar.parse(from) : new Date(0),
+      end: to ? calendar.parse(to) : calendar.now(),
+    }
+    if (calendar.toDay(customRange.start.toISOString()) > calendar.toDay(customRange.end.toISOString())) {
+      throw new Error('"from" is after "to"')
+    }
+    return { datePreset: null, customRange }
+  }
+
+  const checkNotInFuture = (date: string | undefined) => {
+    if (date && date > calendar.today()) throw new Error('The date cannot be in the future')
   }
 
   const describeTimer = (timer: Timer) => ({
     running: true,
-    task_id: timer.taskId,
-    task_name: timer.taskName,
-    started_at: timer.startTime,
-    elapsed: formatDurationSummary(Date.now() - Date.parse(timer.startTime)),
+    task_id: timer.task_id,
+    task_name: timer.task_name,
+    started_at: timer.start_time,
+    elapsed: formatDurationSummary(Date.now() - Date.parse(timer.start_time)),
   })
 
   server.registerTool('get_timer', {
@@ -72,7 +63,7 @@ export const registerTimeTools = (server: McpServer, store: Store, files: FileSt
       'The timer started with start_timer, if one is running. A timer started in the Today app is only known to that device and is not visible here.',
     annotations: READS,
   }, async () => {
-    const timer = await readTimer()
+    const timer = await store.getTimer()
     return reply(timer ? describeTimer(timer) : { running: false })
   })
 
@@ -84,15 +75,15 @@ export const registerTimeTools = (server: McpServer, store: Store, files: FileSt
     annotations: ADDS,
   }, async ({ task_id }) => {
     const task = await store.getTask(task_id)
-    const timer: Timer = {
-      entryId: crypto.randomUUID(),
-      taskId: task.id,
-      taskName: task.text,
-      startTime: new Date().toISOString(),
-    }
-    if (!files.create(timerFile(await store.userId()), JSON.stringify(timer))) {
-      const running = await readTimer()
-      throw new Error(`A timer is already running${running ? ` on "${running.taskName}"` : ''}. Stop it first.`)
+    const timer = await store.startTimer({
+      entry_id: crypto.randomUUID(),
+      task_id: task.id,
+      task_name: task.text,
+      start_time: new Date().toISOString(),
+    })
+    if (!timer) {
+      const running = await store.getTimer()
+      throw new Error(`A timer is already running${running ? ` on "${running.task_name}"` : ''}. Stop it first.`)
     }
     return reply(describeTimer(timer))
   })
@@ -102,22 +93,21 @@ export const registerTimeTools = (server: McpServer, store: Store, files: FileSt
     description: 'Stop the running timer and save it as a time entry.',
     annotations: ADDS,
   }, async () => {
-    const timer = await readTimer()
+    const timer = await store.getTimer()
     if (!timer) throw new Error('No timer is running')
 
-    const start = parseISO(timer.startTime)
     const end = new Date()
     const entry = await store.insertTimeEntry({
-      id: timer.entryId,
-      task_id: timer.taskId,
-      task_name: timer.taskName,
-      start_time: timer.startTime,
+      id: timer.entry_id,
+      task_id: timer.task_id,
+      task_name: timer.task_name,
+      start_time: timer.start_time,
       end_time: end.toISOString(),
-      duration: end.getTime() - start.getTime(),
-      date: format(start, 'yyyy-MM-dd'),
+      duration: end.getTime() - Date.parse(timer.start_time),
+      date: calendar.toDay(timer.start_time),
     })
-    // Only once it is saved, so nothing is lost when offline
-    files.remove(timerFile(await store.userId()))
+    // Only once it is saved, so nothing is lost if that fails
+    await store.clearTimer(timer.entry_id)
     return reply({ saved: summarize(entry) })
   })
 
@@ -133,10 +123,10 @@ export const registerTimeTools = (server: McpServer, store: Store, files: FileSt
   }, async ({ task_id, limit, ...period }) => {
     const { datePreset, customRange } = periodToFilters(period)
     const range = customRange
-      ? { start: startOfDay(customRange.start), end: endOfDay(customRange.end) }
-      : getDateRangeForPreset(datePreset ?? null)
+      ? { start: startOfDay(customRange.start, calendar.inZone), end: endOfDay(customRange.end, calendar.inZone) }
+      : getDateRangeForPreset(datePreset ?? null, calendar.inZone)
     const matches = (await store.listTimeEntries()).filter(entry =>
-      (!range || isWithinInterval(parseISO(entry.start_time), range)) &&
+      (!range || isWithinInterval(new Date(entry.start_time), range)) &&
       (!task_id || entry.task_id === task_id)
     )
     return reply({ total: matches.length, entries: matches.slice(0, limit).map(summarize) })
@@ -148,16 +138,17 @@ export const registerTimeTools = (server: McpServer, store: Store, files: FileSt
     inputSchema: {
       task_id: trackedTaskId,
       minutes,
-      date: pastDay.optional().describe('YYYY-MM-DD; today if left out'),
+      date: daySchema.optional().describe('YYYY-MM-DD; today if left out'),
     },
     annotations: ADDS,
   }, async ({ task_id, minutes, date }) => {
+    checkNotInFuture(date)
     const task = await store.getTask(task_id)
     return reply({ saved: summarize(await store.insertTimeEntry({
       id: crypto.randomUUID(),
       task_id: task.id,
       task_name: task.text,
-      ...spanOnDay(date ?? format(new Date(), 'yyyy-MM-dd'), minutes * 60_000),
+      ...calendar.spanOnDay(date ?? calendar.today(), minutes * 60_000),
     })) })
   })
 
@@ -170,10 +161,11 @@ export const registerTimeTools = (server: McpServer, store: Store, files: FileSt
       task_id: trackedTaskId.optional(),
       task_name: z.string().trim().min(1).optional().describe('Displayed name; the text of the new task if left out'),
       minutes: minutes.optional(),
-      date: pastDay.optional(),
+      date: daySchema.optional(),
     },
     annotations: CHANGES,
   }, async ({ id, task_id, task_name, minutes, date }) => {
+    checkNotInFuture(date)
     const entry = await store.getTimeEntry(id)
     const changes: Partial<TimeEntry> = {}
     if (task_id) {
@@ -184,7 +176,7 @@ export const registerTimeTools = (server: McpServer, store: Store, files: FileSt
 
     const duration = minutes ? minutes * 60_000 : entry.duration
     if (date && date !== entry.date) {
-      Object.assign(changes, spanOnDay(date, duration))
+      Object.assign(changes, calendar.spanOnDay(date, duration))
     } else if (minutes) {
       changes.duration = duration
       changes.end_time = new Date(Date.parse(entry.start_time) + duration).toISOString()
@@ -217,7 +209,7 @@ export const registerTimeTools = (server: McpServer, store: Store, files: FileSt
       filters.category = lowerCase
       filters.taskCategories = new Map(tasks.map(t => [t.id, t.category?.toLowerCase() ?? null]))
     }
-    const insights = computeInsights(await store.listTimeEntries(), filters)
+    const insights = computeInsights(await store.listTimeEntries(), filters, calendar.inZone)
     return reply({
       total: formatDurationSummary(insights.totalWeek),
       average_per_day: formatDurationSummary(insights.avgPerDay),

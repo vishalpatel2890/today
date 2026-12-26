@@ -1,24 +1,21 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { addDays, format, startOfDay, subDays } from 'date-fns'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createTodayClient, sendCode, signOut, verifyCode, type TodayClient } from './account'
-import { createFakeSupabase, EMAIL, OTP, USER_ID } from './fakeSupabase'
-import { createFileStore } from './files'
-import { createServer } from './server'
+import { createFakeSupabase, EMAIL, TIME_ZONE, TOKEN, USER_ID } from './fakeSupabase'
+import { createHandler } from './handler'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- replies are plain JSON */
 
-const day = (date: Date) => format(date, 'yyyy-MM-dd')
-const NOW = new Date(2026, 5, 17, 14, 0) // a Wednesday
+// Wednesday evening for the user (UTC-7), but already Thursday for a server in UTC
+const NOW = new Date('2026-06-18T03:00:00Z')
+const TODAY = '2026-06-17'
+const midnight = (day: string) => `${day}T07:00:00.000Z`
 
-let dir: string
+const ENDPOINT = 'https://today.example/mcp'
+const handle = createHandler({ supabaseUrl: 'https://fake.supabase.co', supabaseAnonKey: 'anon' })
+
 let fake: ReturnType<typeof createFakeSupabase>
-let supabase: TodayClient
 let client: Client
 
 const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -30,45 +27,63 @@ const call = async (name: string, args: Record<string, unknown> = {}) => {
 const add = (text: string, rest = {}) => call('add_task', { text, ...rest })
 const listed = async (view: string) => (await call('list_tasks', { view })).tasks.map((t: any) => t.text)
 
+const post = (token?: string) =>
+  handle(new Request(ENDPOINT, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: '{}',
+  }))
+
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW })
-  dir = mkdtempSync(join(tmpdir(), 'today-mcp-'))
   fake = createFakeSupabase(3) // small pages, so every list is read in several
   vi.stubGlobal('fetch', fake.fetch)
 
-  const files = createFileStore(join(dir, 'data'))
-  supabase = createTodayClient('https://fake.supabase.co', 'anon', files)
-  await verifyCode(supabase, EMAIL, OTP)
-
   client = new Client({ name: 'test', version: '1' })
-  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
-  await Promise.all([createServer(supabase, files).connect(serverSide), client.connect(clientSide)])
+  await client.connect(new StreamableHTTPClientTransport(new URL(ENDPOINT), {
+    requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } },
+    fetch: async (url, init) => (await handle(new Request(url, init)))!,
+  }))
 })
 
 afterEach(async () => {
   await client.close()
   vi.unstubAllGlobals()
   vi.useRealTimers()
-  rmSync(dir, { recursive: true, force: true })
 })
 
-describe('account', () => {
-  it('reports the signed-in account', async () => {
-    expect(await call('get_account')).toMatchObject({ email: EMAIL, today: '2026-06-17' })
+describe('access', () => {
+  it('points clients without a valid token to the sign-in', async () => {
+    for (const token of [undefined, 'wrong']) {
+      const response = await post(token)
+      expect(response?.status).toBe(401)
+      const url = response!.headers.get('WWW-Authenticate')!.match(/resource_metadata="(.+?)"/)![1]
+      const metadata = await (await handle(new Request(url)))!.json()
+      expect(metadata).toMatchObject({
+        resource: ENDPOINT,
+        authorization_servers: ['https://fake.supabase.co/auth/v1'],
+      })
+    }
   })
 
-  it('keeps the session private to the user', () => {
-    expect(statSync(join(dir, 'data', 'session.json')).mode & 0o777).toBe(0o600)
+  it('does not ask for a new sign-in when the auth server is down', async () => {
+    vi.stubGlobal('fetch', async () => new Response('', { status: 503 }))
+    expect((await post(TOKEN))?.status).toBe(503)
   })
 
-  it('signs out only here, and then explains how to sign in instead of showing no tasks', async () => {
-    await signOut(supabase)
-    expect(fake.requests.at(-1)).toContain('scope=local')
-    await expect(call('list_tasks')).rejects.toThrow('mcp:login')
+  it('does not offer event streams', async () => {
+    const response = await handle(new Request(ENDPOINT, { headers: { Authorization: `Bearer ${TOKEN}` } }))
+    expect(response?.status).toBe(405)
   })
 
-  it('does not create accounts for unknown emails', async () => {
-    await expect(sendCode(supabase, 'other@example.com')).rejects.toThrow('no Today account')
+  it('leaves other paths to the app', async () => {
+    expect(await handle(new Request('https://today.example/oauth/consent'))).toBeNull()
+  })
+
+  it('reports the account, in the time zone saved by the app', async () => {
+    expect(await call('get_account')).toEqual({ email: EMAIL, today: TODAY, time_zone: TIME_ZONE })
+    fake.user.user_metadata = { time_zone: 'Nowhere/Land' }
+    expect(await call('get_account')).toMatchObject({ today: '2026-06-18', time_zone: 'UTC', note: expect.any(String) })
   })
 })
 
@@ -79,7 +94,7 @@ describe('tasks', () => {
     expect(fake.tables.tasks).toMatchObject([{
       user_id: USER_ID,
       text: 'Write report',
-      deferred_to: startOfDay(NOW).toISOString(),
+      deferred_to: midnight(TODAY),
       category: 'Work',
       completed_at: null,
       sort_order: NOW.getTime(),
@@ -93,9 +108,9 @@ describe('tasks', () => {
 
   it('sorts tasks into views by date', async () => {
     await add('today')
-    await add('overdue', { date: day(subDays(NOW, 3)) })
+    await add('overdue', { date: '2026-06-14' })
     await add('tomorrow', { date: 'tomorrow' })
-    await add('later', { date: day(addDays(NOW, 5)) })
+    await add('later', { date: '2026-06-19' })
     await add('someday', { date: 'someday' })
     expect(await listed('today')).toEqual(['today', 'overdue'])
     expect(await listed('tomorrow')).toEqual(['tomorrow'])
@@ -129,7 +144,7 @@ describe('tasks', () => {
     await expect(add('   ')).rejects.toThrow()
     await expect(call('update_task', { id, category: 'New' })).rejects.toThrow('no task with id')
     await expect(call('delete_task', { id })).rejects.toThrow('no task with id')
-    expect(fake.tables).toEqual({ tasks: [], categories: [], time_entries: [] })
+    expect(fake.tables).toEqual({ tasks: [], categories: [], time_entries: [], active_timers: [] })
   })
 
   it("never touches another user's rows", async () => {
@@ -195,7 +210,7 @@ describe('time tracking', () => {
     await expect(call('start_timer', { task_id: id })).rejects.toThrow('already running on "Task"')
     vi.setSystemTime(new Date(NOW.getTime() + 90 * 60_000))
     expect(await call('get_timer')).toMatchObject({ running: true, elapsed: '1h 30m' })
-    expect(await call('stop_timer')).toMatchObject({ saved: { task_id: id, minutes: 90, date: '2026-06-17' } })
+    expect(await call('stop_timer')).toMatchObject({ saved: { task_id: id, minutes: 90, date: TODAY } })
     expect(await call('get_timer')).toEqual({ running: false })
     await expect(call('stop_timer')).rejects.toThrow('No timer')
   })
@@ -217,6 +232,15 @@ describe('time tracking', () => {
     expect(await call('get_timer')).toEqual({ running: false })
   })
 
+  it('explains a missing timer table, and works without it otherwise', async () => {
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) =>
+      String(args[0]).includes('active_timers')
+        ? Response.json({ code: 'PGRST205', message: 'Could not find the table' }, { status: 404 })
+        : fake.fetch(...args))
+    await expect(call('get_timer')).rejects.toThrow('migration')
+    expect((await call('list_time_entries')).total).toBe(0)
+  })
+
   it('saves the timer of a task that was deleted meanwhile', async () => {
     const { id } = await add('Gone')
     await call('start_timer', { task_id: id })
@@ -228,15 +252,15 @@ describe('time tracking', () => {
     const task = await add('Task')
     const other = await add('Other')
     const { saved } = await call('add_time_entry', { task_id: task.id, minutes: 30, date: '2026-06-15' })
-    expect(saved).toMatchObject({ start_time: new Date(2026, 5, 15).toISOString(), minutes: 30 })
+    expect(saved).toMatchObject({ start_time: midnight('2026-06-15'), minutes: 30 })
     await expect(call('add_time_entry', { task_id: task.id, minutes: 30, date: '2026-06-18' })).rejects.toThrow('future')
 
     const { id } = saved
     expect(await call('update_time_entry', { id, minutes: 45 })).toMatchObject({
-      minutes: 45, date: '2026-06-15', end_time: new Date(2026, 5, 15, 0, 45).toISOString(),
+      minutes: 45, date: '2026-06-15', end_time: '2026-06-15T07:45:00.000Z',
     })
     expect(await call('update_time_entry', { id, task_id: other.id, date: '2026-06-16' })).toMatchObject({
-      task_name: 'Other', date: '2026-06-16', minutes: 45, start_time: new Date(2026, 5, 16).toISOString(),
+      task_name: 'Other', date: '2026-06-16', minutes: 45, start_time: midnight('2026-06-16'),
     })
     await call('delete_time_entry', { id })
     expect((await call('list_time_entries')).total).toBe(0)

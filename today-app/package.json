@@ -7,13 +7,10 @@
   "scripts": {
     "dev": "vite",
     "dev:electron": "electron-vite dev",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && vite build --config vite.worker.config.ts",
     "build:electron": "electron-vite build",
     "build:all": "npm run build && npm run build:electron",
     "package": "electron-vite build && electron-builder --mac --universal",
-    "build:mcp": "esbuild mcp/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-mcp/index.js --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
-    "mcp:login": "npm run build:mcp && node dist-mcp/index.js login",
-    "mcp:logout": "npm run build:mcp && node dist-mcp/index.js logout",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest",
@@ -51,6 +48,8 @@
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
+    "@cfworker/json-schema": "^4.2.0",
+    "@date-fns/tz": "^1.5.0",
     "@electron-toolkit/preload": "^3.0.2",
     "@electron-toolkit/utils": "^4.0.0",
     "@eslint/js": "^9.39.1",
@@ -68,7 +67,6 @@
     "electron": "^39.2.7",
     "electron-builder": "^26.4.0",
     "electron-vite": "^5.0.0",
-    "esbuild": "^0.28.2",
     "eslint": "^9.39.1",
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.4.24",

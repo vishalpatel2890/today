@@ -4,39 +4,33 @@ A to-do app with time tracking: React + Vite (web/PWA) and Electron, synced thro
 
 ## MCP server
 
-`mcp/` is a local [MCP](https://modelcontextprotocol.io) server that lets Claude and other MCP
-clients manage your tasks, notes, categories and time entries. It works on the same Supabase data
-as the app, so changes show up on all your devices.
+A remote [MCP](https://modelcontextprotocol.io) server that lets Claude and other MCP clients manage
+your tasks, notes, categories and time entries, from any device. It is part of the Cloudflare Pages
+deployment, at `/mcp` on the app's address: https://today-productivity.pages.dev/mcp
 
-### Setup
+`npm run build` puts it in `dist/_worker.js`. Supabase Auth is the OAuth server: clients send you to
+`/oauth/consent` in the app, and then act with your own access, under the same row-level security as
+the app. The server stores no credentials.
 
-Needs Node 22+, `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `today-app/.env`, and an email
-linked to your account in the app (the sync icon in the header).
+### One-time setup in Supabase
 
-```sh
-cd today-app
-npm install
-npm run mcp:login   # builds the server, then asks for your email and the code sent to it
-```
+1. **SQL Editor**: run `supabase/migrations/20261226000000_create_active_timers.sql` (for the timer).
+2. **Authentication > URL Configuration**: the Site URL must be the app's address, without a slash at
+   the end.
+3. **Authentication > OAuth Server**: turn it on, set the authorization path to `/oauth/consent`, and
+   allow dynamic client registration, which is how Claude introduces itself.
 
-Then add it to your client:
+Your account also needs an email linked in the app (the sync icon in the header).
 
-```sh
-# Claude Code
-claude mcp add --scope user today -- node "$(pwd)/dist-mcp/index.js"
-```
+### Connecting
 
-```json
-// Claude Desktop: claude_desktop_config.json
-{
-  "mcpServers": {
-    "today": { "command": "node", "args": ["/absolute/path/to/today-app/dist-mcp/index.js"] }
-  }
-}
-```
+- **claude.ai, desktop and mobile**: add a custom connector with the `/mcp` address in the connector
+  settings on claude.ai or in the desktop app. It then works on your phone too.
+- **Claude Code**: `claude mcp add --transport http --scope user today https://today-productivity.pages.dev/mcp`,
+  then `/mcp` to sign in.
 
-After changing the code, run `npm run build:mcp` and restart the client. `npm run mcp:logout` signs
-out the server without affecting the app.
+Dynamic registration lets any app ask for access, so only press Allow if you just started connecting
+one. An app you allow can read and change everything in your account.
 
 ### Tools
 
@@ -51,11 +45,14 @@ out the server without affecting the app.
 
 ### Limits
 
-- A running timer is stored only on the device that started it. The server has its own timer, and
-  can't see or stop one started in the app (or the other way round). Saved time entries are shared.
+- The app keeps a running timer on the device that started it, so the app and the MCP server can't see
+  each other's running timer. Saved time entries are shared.
 - The desktop app's activity log never leaves that device, so it isn't available.
-- "Today" follows the time zone of the computer running the server; set `TZ` to override it.
-- The sign-in and the timer are stored in `~/.config/today-mcp`; set `TODAY_MCP_DIR` to change that.
+- "Today" follows the time zone of the device that last opened the app while signed in.
+
+### Trying it locally
+
+`npm run build && npx wrangler pages dev dist` serves the app and the MCP server together.
 
 ---
 
