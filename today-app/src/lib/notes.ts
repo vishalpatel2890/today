@@ -73,6 +73,12 @@ const itemsToMarkdown = (items: NoteItem[]): string =>
 export const notesToMarkdown = (notes: TaskNotes | null): string =>
   notes ? normalizeMarkdown(notes.markdown ?? itemsToMarkdown(notes.items ?? [])) : ''
 
+/** "https://www.github.com/x" -> "Github" */
+const websiteName = (url: string): string => {
+  const name = url.replace(/^https?:\/\/(?:www\.)?/i, '').split(/[./:?#]/)[0]
+  return name.charAt(0).toUpperCase() + name.slice(1)
+}
+
 const markdownToItems = (markdown: string): NoteItem[] =>
   markdown
     .split('\n')
@@ -88,7 +94,7 @@ const markdownToItems = (markdown: string): NoteItem[] =>
 
       const value = line.trim()
       if (URL_LINE.test(value)) {
-        return { id, type: 'link', value, label: value.replace(/^https?:\/\/(?:www\.)?/, '').split('/')[0] }
+        return { id, type: 'link', value, label: websiteName(value) }
       }
       return { id, type: 'text', value }
     })
@@ -138,4 +144,26 @@ export const setChecked = (notes: TaskNotes, line: number, checked: boolean): Ta
   const lines = notesToMarkdown(notes).split('\n')
   lines[line] = lines[line].replace(CHECKLIST_LINE, `$1${checked ? 'x' : ' '}$3$4`)
   return notesFromMarkdown(lines.join('\n'))
+}
+
+/** Tick or untick the checklist item with the given id; the ids of all items stay valid */
+export const setItemChecked = (notes: TaskNotes, itemId: string, checked: boolean): TaskNotes => {
+  const isTarget = (item: NoteItem) => item.id === itemId
+  const position = notes.items.filter(item => item.type === 'checklist').findIndex(isTarget)
+  let index = -1
+  return {
+    // Checklist items and checklist lines are in the same order
+    ...(notes.markdown !== undefined && {
+      markdown: notes.markdown
+        .split('\n')
+        .map(line =>
+          CHECKLIST_LINE.test(line) && ++index === position
+            ? line.replace(CHECKLIST_LINE, `$1${checked ? 'x' : ' '}$3$4`)
+            : line
+        )
+        .join('\n'),
+    }),
+    items: notes.items.map(item => (isTarget(item) ? { ...item, checked } : item)),
+    updatedAt: new Date().toISOString(),
+  }
 }

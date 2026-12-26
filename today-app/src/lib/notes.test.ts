@@ -36,7 +36,7 @@ describe('notes', () => {
       { type: 'text', value: '# Title' },
       { type: 'checklist', value: 'done', checked: true },
       { type: 'bullet', value: 'bullet' },
-      { type: 'link', value: 'https://www.a.com/x', label: 'a.com' },
+      { type: 'link', value: 'https://www.a.com/x', label: 'A' },
     ])
   })
 

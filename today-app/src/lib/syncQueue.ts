@@ -68,6 +68,7 @@ const RETRY_DELAYS = [1000, 5000, 15000, 60000] // ms - exponential backoff
 const CONFLICT_CHECK_AGE_MS = 30_000
 
 const UNIQUE_VIOLATION = '23505'
+const FOREIGN_KEY_VIOLATION = '23503'
 
 let lastQueuedAt = 0
 
@@ -263,7 +264,12 @@ async function processSyncItem(
   switch (item.operation) {
     case 'INSERT': {
       payload.user_id = userId
-      const { error, status } = await supabase.from(item.table).insert(payload)
+      let { error, status } = await supabase.from(item.table).insert(payload)
+      if (item.table === 'time_entries' && error?.code === FOREIGN_KEY_VIOLATION) {
+        // The task was deleted while its time was tracked; the entry keeps its name
+        payload.task_id = null
+        ;({ error, status } = await supabase.from(item.table).insert(payload))
+      }
       if (error?.code === UNIQUE_VIOLATION) {
         // An earlier attempt reached the server but its response was lost
         return update()

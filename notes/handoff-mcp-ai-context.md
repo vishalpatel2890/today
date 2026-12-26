@@ -1,16 +1,18 @@
 # Handoff: update the Today MCP for AI context and Markdown notes
 
-**For:** the owner of the MCP server that connects AI tools to the Today app
-**Status:** the database change is live. The app change is on branch `claude/peaceful-dijkstra-ry51a5`, not merged to `main` yet.
+**For:** the owner of the MCP server in `today-app/mcp`
+**Status:** the database change is live. The app change and the note-format fixes below are in pull request #4, not merged to `main` yet. Start from that branch, or from `main` once it is merged.
+
+## Already done in pull request #4
+
+`add_task`, `get_task`, `list_tasks`, `set_notes` and `check_item` read and write the new Markdown notes. `check_item` keeps item ids valid between calls.
 
 ## What to do
 
 1. Add a **`set_task_context`** tool. AI tools use it by default to write about a task.
 2. Add an **`add_checklist_items`** tool. AI tools use it only when the user asks for steps or items in their list.
-3. Stop any existing tool from **rewriting `tasks.notes`**. Those are the user's own notes.
-4. Return both notes and context when reading a task.
-
-You can build and release this before the app branch is merged. Until then, checklist items show up in the app but context does not.
+3. Decide what happens to **`set_notes`**. It replaces all of the user's notes, and can erase what they typed since the last read.
+4. Return the context, labelled separately, from `get_task`.
 
 ## Why
 
@@ -70,7 +72,7 @@ Adds unticked items to the end of the user's notes. `tasks.notes` looks like thi
 }
 ```
 
-Copy [`today-app/src/lib/notes.ts`](../today-app/src/lib/notes.ts) into the server, with the `NoteItem` and `TaskNotes` types from [`today-app/src/types/index.ts`](../today-app/src/types/index.ts). It has no other dependencies. It reads both the old and new formats and fills in all three fields.
+Use the functions in [`today-app/src/lib/notes.ts`](../today-app/src/lib/notes.ts), as `mcp/taskTools.ts` already does. They read both the old and new formats and fill in all three fields.
 
 ```ts
 export async function addChecklistItems(db: Db, userId: string, taskId: string, items: string[]) {
@@ -106,15 +108,13 @@ Suggested tool description:
 
 > Add items to the user's own checklist for a task. Use only when the user asks for steps, subtasks or items to be added. Do not repeat items that are already there.
 
-## 3. Check existing tools that write notes
+## 3. `set_notes`
 
-If the MCP already writes `tasks.notes`:
+Its description tells the AI to read the notes and send back the complete text. Anything the user types in between is lost, and it invites AI tools to put their own findings in the user's notes.
 
-- **Changing `items` but keeping `markdown` does nothing visible.** When `markdown` is present, the app ignores `items`.
-- **Writing only `items` loses formatting**, such as headings and tables.
-- **Writing only `markdown` breaks older app versions**, which expect `items`.
+Recommended: keep it only for "rewrite or clean up my notes", say so in its description, and point to the two tools above for everything else. Also make it safe against edits in between, with the same `updated_at` check as `add_checklist_items`. `check_item` needs that check too.
 
-Replace those writes with the two tools above. If you must keep one, build the value with `notesFromMarkdown`.
+Always build notes with `notesFromMarkdown`. When `markdown` is present the app ignores `items`, so changing only `items` does nothing visible.
 
 ## 4. Reading
 
@@ -125,12 +125,9 @@ Replace those writes with the two tools above. If you must keep one, build the v
 
 ## Access
 
-Which case applies depends on how the MCP signs in to Supabase:
+The MCP signs in as the user, so the database only allows access to that user's own tasks and context. The samples also check the owner themselves, as `mcp/store.ts` does for other queries. In the server, these belong in `mcp/store.ts`; the samples show the queries.
 
-- **As the user (their access token):** the database only allows access to that user's own tasks. This is the safer option.
-- **With the service role or secret key:** those protections are skipped. The server must work out the user from the MCP login, never from a tool argument, and filter every query by `user_id`. It must also send `user_id` on insert, because the default is empty in this case.
-
-The samples check the task's owner and send `user_id`, so they work either way. Keep the service role key on the server only.
+`mcp/fakeSupabase.ts` needs a `task_context` table and support for upserts before the new tools can be tested.
 
 ## Done when
 
@@ -139,12 +136,13 @@ The samples check the task's owner and send `user_id`, so they work either way. 
 - [ ] A task ID belonging to another user is refused by both tools
 - [ ] `add_checklist_items` works on a task with no notes, with old `items`-only notes, and with Markdown notes, and leaves existing text unchanged
 - [ ] Adding items while the note is open in the app keeps what the user is typing
-- [ ] No other tool writes `tasks.notes` directly
+- [ ] `set_notes` and `check_item` don't overwrite an edit made since they read the task
+- [ ] The tools are listed in `today-app/README.md`
 - [ ] With the app branch running, new context appears in an open app without reloading
 
 ## Good to know
 
 - If the user deletes a context entry, writing again brings it back. Only write when there is something new to say, not on a schedule.
 - Deleting a task deletes its context.
-- Table definition and access rules: [`supabase/migrations/20261226200110_create_task_context.sql`](../supabase/migrations/20261226200110_create_task_context.sql)
+- Table definition and access rules: [`create_task_context.sql`](../today-app/supabase/migrations/20261226200110_create_task_context.sql)
 - Tested so far: the table and its access rules on the live database, and the samples here against a simulated Supabase API. They have not been run inside the MCP server.

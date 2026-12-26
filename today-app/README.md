@@ -1,3 +1,62 @@
+# Today
+
+A to-do app with time tracking: React + Vite (web/PWA) and Electron, synced through Supabase.
+
+## MCP server
+
+A remote [MCP](https://modelcontextprotocol.io) server that lets Claude and other MCP clients manage
+your tasks, notes, categories and time entries, from any device. It is part of the Cloudflare Pages
+deployment, at `/mcp` on the app's address: https://today-productivity.pages.dev/mcp
+
+`npm run build` puts it in `dist/_worker.js`. Supabase Auth is the OAuth server: clients send you to
+`/oauth/consent` in the app, and then act with your own access, under the same row-level security as
+the app. The server stores no credentials.
+
+### One-time setup in Supabase
+
+1. **SQL Editor**: run the files in `supabase/migrations` in order. They create the table for the
+   running timer; without it, the app keeps timers on the device they were started on.
+2. **Authentication > URL Configuration**: the Site URL must be the app's address, without a slash at
+   the end.
+3. **Authentication > OAuth Server**: turn it on, set the authorization path to `/oauth/consent`, and
+   allow dynamic client registration, which is how Claude introduces itself.
+
+Your account also needs an email linked in the app (the sync icon in the header).
+
+### Connecting
+
+- **claude.ai, desktop and mobile**: add a custom connector with the `/mcp` address in the connector
+  settings on claude.ai or in the desktop app. It then works on your phone too.
+- **Claude Code**: `claude mcp add --transport http --scope user today https://today-productivity.pages.dev/mcp`,
+  then `/mcp` to sign in.
+
+Dynamic registration lets any app ask for access, so only press Allow if you just started connecting
+one. An app you allow can read and change everything in your account.
+
+### Tools
+
+| Area | Tools |
+| --- | --- |
+| Tasks | `list_tasks` `get_task` `add_task` `update_task` `complete_task` `restore_task` `delete_task` `reorder_task` |
+| Notes | `set_notes` `check_item` |
+| Categories | `list_categories` `add_category` |
+| Timer | `get_timer` `start_timer` `stop_timer` |
+| Time entries | `list_time_entries` `add_time_entry` `update_time_entry` `delete_time_entry` `get_time_insights` |
+| Account | `get_account` |
+
+### Limits
+
+- The running timer is shared between devices and the MCP server. If two were started while a device was
+  offline, the earlier one is kept.
+- The desktop app's activity log never leaves that device, so it isn't available.
+- "Today" follows the time zone of the device that last opened the app while signed in.
+
+### Trying it locally
+
+`npm run build && npx wrangler pages dev dist` serves the app and the MCP server together.
+
+---
+
 # React + TypeScript + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.

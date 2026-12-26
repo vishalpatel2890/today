@@ -27,6 +27,9 @@ import {
  * Source: notes/architecture-time-tracking.md#ADR-TT-002
  */
 
+/** The id is generated unless it was chosen beforehand, as for timers */
+export type NewTimeEntry = Omit<TimeEntry, 'id' | 'created_at' | 'updated_at'> & { id?: string }
+
 export interface UseTimeEntriesResult {
   /** All cached time entries */
   entries: CachedTimeEntry[]
@@ -37,7 +40,7 @@ export interface UseTimeEntriesResult {
   /** Count of entries pending sync */
   pendingCount: number
   /** Add a new time entry */
-  addEntry: (entry: Omit<TimeEntry, 'id' | 'created_at' | 'updated_at'>) => Promise<TimeEntry>
+  addEntry: (entry: NewTimeEntry) => Promise<TimeEntry>
   /** Update an existing time entry */
   updateEntry: (id: string, updates: Partial<Omit<TimeEntry, 'id' | 'user_id' | 'created_at'>>) => Promise<TimeEntry>
   /** Delete a time entry by ID */
@@ -104,7 +107,7 @@ export function useTimeEntries(): UseTimeEntriesResult {
   /**
    * Add a new time entry
    *
-   * 1. Generates UUID with crypto.randomUUID()
+   * 1. Generates UUID with crypto.randomUUID(), unless the entry has an id
    * 2. Saves to IndexedDB with _syncStatus = 'pending'
    * 3. Queues for sync
    * 4. Updates React state
@@ -115,13 +118,11 @@ export function useTimeEntries(): UseTimeEntriesResult {
    * @returns The created time entry
    */
   const addEntry = useCallback(
-    async (
-      entryData: Omit<TimeEntry, 'id' | 'created_at' | 'updated_at'>
-    ): Promise<TimeEntry> => {
+    async (entryData: NewTimeEntry): Promise<TimeEntry> => {
       const now = new Date().toISOString()
       const entry: TimeEntry = {
         ...entryData,
-        id: crypto.randomUUID(),
+        id: entryData.id ?? crypto.randomUUID(),
         created_at: now,
         updated_at: now,
       }

@@ -9,6 +9,7 @@ import { DurationInput } from './DurationInput'
 import { useTimeTracking } from '../../hooks/useTimeTracking'
 import { useTimeEntries } from '../../hooks/useTimeEntries'
 import { formatDurationSummary } from '../../lib/timeFormatters'
+import type { TimerConflict } from '../../lib/timerSync'
 import type { Task } from '../../types'
 import type { TimeEntry } from '../../types/timeTracking'
 
@@ -18,6 +19,8 @@ interface TimeTrackingModalProps {
   tasks: Task[]
   /** User ID for syncing time entries (Epic 4) */
   userId: string | null
+  /** Called when timers started on two devices were merged into one */
+  onTimerConflict?: (conflict: TimerConflict) => void
 }
 
 /**
@@ -65,7 +68,7 @@ const ElapsedTimeDisplay = ({ startTime }: { startTime: string }) => {
   }, [])
 
   // Derived calculation prevents drift (ADR-TT-005)
-  const elapsed = Date.now() - new Date(startTime).getTime()
+  const elapsed = Math.max(0, Date.now() - new Date(startTime).getTime())
 
   return (
     <span className="font-semibold text-3xl tabular-nums text-foreground">
@@ -96,7 +99,7 @@ const ElapsedTimeDisplay = ({ startTime }: { startTime: string }) => {
  * Source: notes/sprint-artifacts/tech-spec-epic-1.md#AC2, AC3, AC6
  * Source: notes/sprint-artifacts/tech-spec-manual-time-entry.md
  */
-export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId }: TimeTrackingModalProps) => {
+export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId, onTimerConflict }: TimeTrackingModalProps) => {
   // Track mode state
   const [selectedTask, setSelectedTask] = useState<SelectedTask | null>(null)
   const [lastEntry, setLastEntry] = useState<TimeEntry | null>(null)
@@ -117,8 +120,9 @@ export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId }: TimeTracki
     () => ({
       userId: userId ?? 'local',
       addEntryFn: userId ? addEntry : undefined,
+      onConflict: onTimerConflict,
     }),
-    [userId, addEntry]
+    [userId, addEntry, onTimerConflict]
   )
 
   const { activeSession, isTracking, isLoading, startTracking, stopTracking } =

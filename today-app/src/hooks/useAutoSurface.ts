@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
-import { isToday, isTomorrow, isPast, startOfDay, parseISO, isValid } from 'date-fns'
 import type { Task } from '../types'
+import { getTaskView } from '../lib/taskView'
 import { useCurrentDay } from './useCurrentDay'
 
 /**
@@ -33,36 +33,11 @@ export const useAutoSurface = (tasks: Task[]): {
     const deferred: Task[] = []
 
     for (const task of tasks) {
+      const view = getTaskView(task)
+      if (view === 'today') today.push(task)
+      else if (view === 'tomorrow') tomorrow.push(task)
+      else if (view === 'deferred') deferred.push(task)
       // AC-4.2.6: Completed tasks do not appear in any view
-      if (task.completedAt) continue
-
-      // Parse the deferred date if present
-      let taskDate: Date | null = null
-      let isValidDate = false
-
-      if (task.deferredTo) {
-        taskDate = parseISO(task.deferredTo)
-        isValidDate = isValid(taskDate)
-      }
-
-      // Determine which view this task belongs to
-      // Routing is based on date only - category does not affect view placement
-      if (!task.deferredTo || !isValidDate) {
-        // No date or invalid date → Deferred view
-        deferred.push(task)
-      } else if (isToday(taskDate!)) {
-        // Today's date → Today view
-        today.push(task)
-      } else if (isPast(startOfDay(taskDate!))) {
-        // Overdue (past date) → Today view (surfaces for attention)
-        today.push(task)
-      } else if (isTomorrow(taskDate!)) {
-        // Tomorrow's date → Tomorrow view
-        tomorrow.push(task)
-      } else {
-        // Future date (beyond tomorrow) → Deferred view
-        deferred.push(task)
-      }
     }
 
     if (import.meta.env.DEV) {

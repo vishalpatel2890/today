@@ -14,6 +14,8 @@ import type { ActiveSession, TimeEntry, CachedTimeEntry, TimeEntrySyncStatus } f
 
 // Singleton key for active session (only one active session at a time)
 const ACTIVE_SESSION_KEY = 'current'
+// Timers stopped here that the server still has to be told about, by entry id
+const STOPPED_KEY_PREFIX = 'stopped:'
 
 /**
  * Time Tracking Database extending the app's Dexie pattern
@@ -105,14 +107,70 @@ export async function loadActiveSession(): Promise<ActiveSession | null> {
 /**
  * Clear active session from IndexedDB
  *
- * Called when tracking is stopped to remove the active session.
+ * Called when tracking is stopped to remove the active session. It is remembered as
+ * stopped until the server has been told (see timerSync).
+ *
+ * @param entryId - Only clear this timer, not one that has replaced it
  */
-export async function clearActiveSession(): Promise<void> {
-  await timeTrackingDb.activeSession.delete(ACTIVE_SESSION_KEY)
+export async function clearActiveSession(entryId?: string): Promise<void> {
+  await timeTrackingDb.transaction('rw', timeTrackingDb.activeSession, async () => {
+    const record = await timeTrackingDb.activeSession.get(ACTIVE_SESSION_KEY)
+    if (entryId && record?.session.entryId !== entryId) return
+    if (record?.session.entryId) {
+      await timeTrackingDb.activeSession.put({
+        key: STOPPED_KEY_PREFIX + record.session.entryId,
+        session: record.session,
+      })
+    }
+    await timeTrackingDb.activeSession.delete(ACTIVE_SESSION_KEY)
+  })
 
   if (import.meta.env.DEV) {
     console.log('[Today] TimeTracking: Cleared active session')
   }
+}
+
+/** Forget everything about running and stopped timers, when the user changes */
+export async function discardActiveSession(): Promise<void> {
+  await timeTrackingDb.activeSession.clear()
+}
+
+/** Entry ids of timers stopped here that the server still has to be told about */
+export async function getStoppedEntryIds(): Promise<string[]> {
+  const keys = await timeTrackingDb.activeSession
+    .where('key')
+    .startsWith(STOPPED_KEY_PREFIX)
+    .primaryKeys()
+  return keys.map(key => key.slice(STOPPED_KEY_PREFIX.length))
+}
+
+export async function forgetStoppedEntry(entryId: string): Promise<void> {
+  await timeTrackingDb.activeSession.delete(STOPPED_KEY_PREFIX + entryId)
+}
+
+/**
+ * Replace the active session with what the server has, unless the user started or stopped
+ * something in the meantime.
+ *
+ * @param expectedEntryId - Entry id of the session to replace; null if there should be none
+ * @param next - The new session, or null to remove it
+ * @returns Whether it was replaced
+ */
+export async function replaceActiveSession(
+  expectedEntryId: string | null | undefined,
+  next: ActiveSession | null
+): Promise<boolean> {
+  return timeTrackingDb.transaction('rw', timeTrackingDb.activeSession, async () => {
+    const record = await timeTrackingDb.activeSession.get(ACTIVE_SESSION_KEY)
+    if ((record ? record.session.entryId : null) !== expectedEntryId) return false
+    if (!next) {
+      await timeTrackingDb.activeSession.delete(ACTIVE_SESSION_KEY)
+      return true
+    }
+    if (await timeTrackingDb.activeSession.get(STOPPED_KEY_PREFIX + next.entryId)) return false
+    await timeTrackingDb.activeSession.put({ key: ACTIVE_SESSION_KEY, session: next })
+    return true
+  })
 }
 
 /**
@@ -133,7 +191,8 @@ export async function saveTimeEntry(entry: TimeEntry | CachedTimeEntry): Promise
     _syncStatus: '_syncStatus' in entry ? entry._syncStatus : 'pending',
   }
 
-  await timeTrackingDb.timeEntries.add(cachedEntry)
+  // put: a shared timer may have been stopped and saved on another device already
+  await timeTrackingDb.timeEntries.put(cachedEntry)
 
   if (import.meta.env.DEV) {
     console.log('[Today] TimeTracking: Saved time entry', cachedEntry)

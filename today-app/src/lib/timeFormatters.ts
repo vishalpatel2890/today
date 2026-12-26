@@ -19,6 +19,8 @@ import {
   subDays,
   isSameDay,
   getYear,
+  constructNow,
+  type ContextOptions,
 } from 'date-fns'
 import type { DatePreset, DateRange } from '../types/timeTracking'
 
@@ -120,6 +122,7 @@ export function formatRelativeTimestamp(isoString: string): string {
  * Used for filtering time entries in Insights modal
  *
  * @param preset - The date preset to calculate range for
+ * @param options - Time zone to use instead of local time
  * @returns DateRange with start and end dates, or null if preset is null
  *
  * Date ranges:
@@ -131,10 +134,13 @@ export function formatRelativeTimestamp(isoString: string): string {
  * Source: notes/sprint-artifacts/tech-spec-epic-3-insights-filtering.md#AC-3.1.7
  * Source: notes/architecture-time-tracking.md#ADR-TT-004
  */
-export function getDateRangeForPreset(preset: DatePreset): DateRange | null {
+export function getDateRangeForPreset(
+  preset: DatePreset,
+  options?: ContextOptions<Date>
+): DateRange | null {
   if (preset === null || preset === 'all') return null
 
-  const now = new Date()
+  const now = constructNow(options?.in)
 
   switch (preset) {
     case 'today':

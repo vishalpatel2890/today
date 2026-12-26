@@ -14,6 +14,12 @@ vi.mock('../lib/timeTrackingDb', () => ({
   saveTimeEntry: vi.fn(),
 }))
 
+// Syncing is covered by timerSync.test.ts
+vi.mock('../lib/timerSync', () => ({
+  syncTimer: vi.fn(() => Promise.resolve(null)),
+  watchTimer: vi.fn(() => () => {}),
+}))
+
 // Mock the platform module
 vi.mock('../lib/platform', () => ({
   isElectron: vi.fn(),
@@ -662,6 +668,18 @@ describe('useTimeTracking', () => {
         await waitFor(() => {
           expect(electronBridgeModule.electronBridge.activity.start).toHaveBeenCalledWith('existing-session-task')
         })
+      })
+
+      it('should not capture activity for a timer started on another device', async () => {
+        vi.mocked(timeTrackingDb.loadActiveSession).mockResolvedValue({
+          taskId: 'task-1',
+          taskName: 'Elsewhere',
+          startTime: '2026-01-10T10:00:00.000Z',
+          isFromElsewhere: true,
+        })
+        const { result } = renderHook(() => useTimeTracking())
+        await waitFor(() => expect(result.current.isTracking).toBe(true))
+        expect(electronBridgeModule.electronBridge.activity.start).not.toHaveBeenCalled()
       })
 
       it('should not fail time tracking if activity.start fails (error handling)', async () => {
