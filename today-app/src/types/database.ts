@@ -181,7 +181,10 @@ export interface Database {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      mcp_client_name: {
+        Args: never
+        Returns: string | null
+      }
     }
     Enums: {
       [_ in never]: never

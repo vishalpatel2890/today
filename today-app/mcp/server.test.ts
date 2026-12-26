@@ -89,7 +89,7 @@ describe('access', () => {
 
 describe('tasks', () => {
   it('stores new tasks the way the app does', async () => {
-    await add('  Write report  ', { category: 'Work', notes: '- one\n[ ] two\n\nhttps://www.github.com/x' })
+    await add('  Write report  ', { category: 'Work' })
     expect(fake.tables.categories).toMatchObject([{ name: 'Work', user_id: USER_ID }])
     expect(fake.tables.tasks).toMatchObject([{
       user_id: USER_ID,
@@ -98,11 +98,7 @@ describe('tasks', () => {
       category: 'Work',
       completed_at: null,
       sort_order: NOW.getTime(),
-      notes: { items: [
-        { type: 'bullet', value: 'one' },
-        { type: 'checklist', value: 'two', checked: false },
-        { type: 'link', label: 'Github' },
-      ] },
+      notes: null,
     }])
   })
 
@@ -120,7 +116,8 @@ describe('tasks', () => {
 
   it('searches text and notes, and filters by category', async () => {
     await add('Call bank', { category: 'Home' })
-    await add('Errand', { notes: 'the BANK card' })
+    const { id } = await add('Errand')
+    await call('add_checklist_items', { id, items: ['the BANK card'] })
     await add('Other')
     expect((await call('list_tasks', { search: 'bank' })).total).toBe(2)
     expect((await call('list_tasks', { category: 'home' })).total).toBe(1)
@@ -128,9 +125,10 @@ describe('tasks', () => {
   })
 
   it('changes only the given fields and reuses categories regardless of case', async () => {
-    const { id } = await add('Task', { category: 'Work', notes: 'keep' })
+    const { id } = await add('Task', { category: 'Work' })
+    await call('add_checklist_items', { id, items: ['keep'] })
     expect(await call('update_task', { id, date: 'someday' })).toMatchObject({
-      text: 'Task', view: 'deferred', date: null, category: 'Work', notes: 'keep',
+      text: 'Task', view: 'deferred', date: null, category: 'Work', notes: '- [ ] keep',
     })
     expect(await call('update_task', { id, category: 'wORK', text: 'New' })).toMatchObject({ category: 'Work', text: 'New' })
     expect(await call('update_task', { id, category: null })).toMatchObject({ category: null })
@@ -144,7 +142,7 @@ describe('tasks', () => {
     await expect(add('   ')).rejects.toThrow()
     await expect(call('update_task', { id, category: 'New' })).rejects.toThrow('no task with id')
     await expect(call('delete_task', { id })).rejects.toThrow('no task with id')
-    expect(fake.tables).toEqual({ tasks: [], categories: [], time_entries: [], active_timers: [] })
+    expect(fake.tables).toEqual({ tasks: [], categories: [], time_entries: [], active_timers: [], task_context: [] })
   })
 
   it("never touches another user's rows", async () => {
@@ -187,21 +185,82 @@ describe('tasks', () => {
     expect(await listed('today')).toEqual(['b', 'a', 'c', 'd'])
   })
 
-  it('edits notes and checklist items', async () => {
-    const { id } = await add('Task')
-    const { checklist } = await call('set_notes', { id, notes: '[ ] one\n[x] two' })
-    expect(await call('check_item', { id, item_id: checklist[0].item_id })).toMatchObject({ notes: '- [x] one\n- [x] two' })
-    await expect(call('check_item', { id, item_id: 'nope' })).rejects.toThrow('no checklist item')
-    // Formatting survives, and ids stay valid from one call to the next
-    const plan = '## Plan\n\n- [ ] **one**\n- [ ] two\n\n| a |\n| --- |\n| b |'
-    const { checklist: items } = await call('set_notes', { id, notes: plan })
-    await call('check_item', { id, item_id: items[1].item_id })
-    expect(await call('check_item', { id, item_id: items[0].item_id })).toMatchObject({ notes: plan.replaceAll('[ ]', '[x]') })
-    // Notes saved by app versions without Markdown
-    fake.tables.tasks[0].notes = { items: [{ id: 'old', type: 'checklist', value: 'old', checked: false }], updatedAt: '' }
-    expect(await call('check_item', { id, item_id: 'old' })).toMatchObject({ notes: '- [x] old' })
-    await call('set_notes', { id, notes: '' })
-    expect(fake.tables.tasks[0].notes).toBeNull()
+  describe('notes', () => {
+    const setNotes = (notes: unknown) => { fake.tables.tasks[0].notes = notes }
+    const saved = () => fake.tables.tasks[0].notes as any
+    let id: string
+    beforeEach(async () => { id = (await add('Task')).id })
+
+    it('adds checklist items at the end, whatever the notes look like', async () => {
+      const add = (...items: string[]) => call('add_checklist_items', { id, items })
+      expect((await add(' one\n more ', '', '- [ ] two')).notes).toBe('- [ ] one more\n- [ ] two')
+      expect((await add('three')).notes).toBe('- [ ] one more\n- [ ] two\n- [ ] three')
+      expect(saved()).toMatchObject({ items: [{ type: 'checklist' }, {}, {}], updatedAt: NOW.toISOString() })
+
+      const plan = '## Plan\n\n| a |\n| --- |\n| b |'
+      setNotes({ markdown: plan, items: [], updatedAt: '' })
+      expect((await add('one')).notes).toBe(`${plan}\n\n- [ ] one`)
+
+      // From app versions without Markdown
+      setNotes({ items: [{ id: 'old', type: 'text', value: 'Buy milk' }], updatedAt: '' })
+      expect((await add('one')).notes).toBe('Buy milk\n\n- [ ] one')
+
+      await expect(add(' ', '[ ] ')).rejects.toThrow('empty')
+    })
+
+    it('checks items without changing the rest', async () => {
+      const plan = '## Plan\n\n- [ ] **one**\n- [ ] two\n\nend'
+      setNotes({
+        markdown: plan, updatedAt: '',
+        items: ['one', 'two'].map(value => ({ id: value, type: 'checklist', value, checked: false })),
+      })
+      await call('check_item', { id, item_id: 'two' })
+      expect(await call('check_item', { id, item_id: 'one' })).toMatchObject({ notes: plan.replaceAll('[ ]', '[x]') })
+      await expect(call('check_item', { id, item_id: 'nope' })).rejects.toThrow('no checklist item')
+    })
+
+    it('starts over when the user saves in between', async () => {
+      let edits = 1
+      let version = 0
+      vi.stubGlobal('fetch', async (input: RequestInfo, init?: RequestInit) => {
+        if (init?.method === 'PATCH' && edits-- > 0) {
+          Object.assign(fake.tables.tasks[0], { updated_at: `edit ${version++}`, notes: { markdown: 'typed', items: [], updatedAt: '' } })
+        }
+        return fake.fetch(input, init)
+      })
+      expect((await call('add_checklist_items', { id, items: ['one'] })).notes).toBe('typed\n\n- [ ] one')
+
+      edits = Infinity
+      await expect(call('add_checklist_items', { id, items: ['two'] })).rejects.toThrow('try again')
+      expect(saved().markdown).toBe('typed')
+    })
+
+    it('keeps one context entry per app, apart from the notes', async () => {
+      await call('set_task_context', { id, markdown: 'first' })
+      await call('set_task_context', { id, markdown: 'second' })
+      fake.app.name = 'Other tool'
+      await call('set_task_context', { id, markdown: 'theirs' })
+
+      const task = await call('get_task', { id })
+      expect(task.notes).toBeNull()
+      expect(task.ai_context).toMatchObject([
+        { source: 'Other tool', markdown: 'theirs' },
+        { source: 'Claude', markdown: 'second' },
+      ])
+      expect(fake.tables.task_context).toMatchObject([{ user_id: USER_ID, task_id: id }, { user_id: USER_ID }])
+
+      fake.app.name = null
+      expect((await call('set_task_context', { id, markdown: 'x' })).saved.source).toBe('AI assistant')
+      await expect(call('set_task_context', { id, markdown: ' ' })).rejects.toThrow()
+    })
+
+    it("refuses another user's task", async () => {
+      fake.tables.tasks[0].user_id = 'someone-else'
+      await expect(call('set_task_context', { id, markdown: 'x' })).rejects.toThrow('no task')
+      await expect(call('add_checklist_items', { id, items: ['x'] })).rejects.toThrow('no task')
+      expect(saved()).toBeNull()
+      expect(fake.tables.task_context).toEqual([])
+    })
   })
 
   it('adds and lists categories', async () => {

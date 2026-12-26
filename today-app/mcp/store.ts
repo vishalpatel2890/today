@@ -1,17 +1,21 @@
 import type { PostgrestError, SupabaseClient } from '@supabase/supabase-js'
 import { compareTasks } from '../src/lib/reorder'
 import { changesToColumns, rowToTask, taskToColumns, type TaskChanges } from '../src/lib/taskRows'
-import type { Task } from '../src/types'
+import type { Task, TaskNotes } from '../src/types'
 import type { TimeEntry } from '../src/types/timeTracking'
 import type { Database } from '../src/types/database'
 
 export type TodayClient = SupabaseClient<Database>
 export type Timer = Database['public']['Tables']['active_timers']['Row']
+export type TaskContext = Pick<Database['public']['Tables']['task_context']['Row'], 'source' | 'markdown' | 'updated_at'>
 
 const PAGE_SIZE = 1000
 const UNIQUE_VIOLATION = '23505'
 const FOREIGN_KEY_VIOLATION = '23503'
 const UNKNOWN_TABLE = 'PGRST205'
+const UNKNOWN_FUNCTION = 'PGRST202'
+const MAX_SOURCE_LENGTH = 80
+const MAX_ATTEMPTS = 3
 
 const check = (action: string, error: PostgrestError | null): void => {
   if (error) throw new Error(`Could not ${action}: ${error.message}`)
@@ -79,6 +83,54 @@ export const createStore = (supabase: TodayClient, userId: string) => {
     check('update the task', error)
     if (!data) throw new Error(`There is no task with id ${id}`)
     return rowToTask(data)
+  }
+
+  /**
+   * Change the notes of a task, based on their latest version. The app saves notes as a whole
+   * while the user types, so if they changed in between, this starts over instead of undoing that.
+   */
+  const updateNotes = async (id: string, change: (notes: TaskNotes | null) => TaskNotes | null): Promise<Task> => {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const { data: current, error: loadError } = await supabase
+        .from('tasks').select('*').eq('id', id).eq('user_id', userId).maybeSingle()
+      check('load the task', loadError)
+      if (!current) throw new Error(`There is no task with id ${id}`)
+
+      // The database sets updated_at on every update
+      const { data, error } = await supabase
+        .from('tasks').update(changesToColumns({ notes: change(rowToTask(current).notes) }))
+        .eq('id', id).eq('user_id', userId).eq('updated_at', current.updated_at)
+        .select().maybeSingle()
+      check('update the notes', error)
+      if (data) return rowToTask(data)
+    }
+    throw new Error('The task keeps changing, try again')
+  }
+
+  const listContext = async (taskId: string): Promise<TaskContext[]> => {
+    const { data, error } = await supabase
+      .from('task_context').select('source, markdown, updated_at').eq('task_id', taskId).eq('user_id', userId)
+      .order('updated_at', { ascending: false })
+    check('load the context', error)
+    return data ?? []
+  }
+
+  /** Replace what the connected app wrote about a task */
+  const setContext = async (taskId: string, markdown: string): Promise<TaskContext> => {
+    await getTask(taskId)
+    const { data: clientName, error: nameError } = await supabase.rpc('mcp_client_name')
+    if (nameError?.code === UNKNOWN_FUNCTION) {
+      throw new Error('Context is not set up yet: the mcp_client_name migration in today-app/supabase has to be run')
+    }
+    check('identify the connected app', nameError)
+
+    const source = clientName?.trim().slice(0, MAX_SOURCE_LENGTH).trim() || 'AI assistant'
+    const { data, error } = await supabase
+      .from('task_context')
+      .upsert({ task_id: taskId, user_id: userId, source, markdown }, { onConflict: 'task_id,source' })
+      .select('source, markdown, updated_at').single()
+    check('save the context', error)
+    return data!
   }
 
   const deleteTask = async (id: string): Promise<Task> => {
@@ -199,7 +251,8 @@ export const createStore = (supabase: TodayClient, userId: string) => {
   }
 
   return {
-    listTasks, getTask, insertTask, updateTask, deleteTask, listCategories, ensureCategory,
+    listTasks, getTask, insertTask, updateTask, updateNotes, deleteTask, listCategories, ensureCategory,
+    listContext, setContext,
     listTimeEntries, getTimeEntry, insertTimeEntry, updateTimeEntry, deleteTimeEntry,
     getTimer, startTimer, clearTimer,
   }
