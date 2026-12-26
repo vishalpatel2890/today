@@ -170,6 +170,41 @@ body {
   user-select: none;
 }
 
+/* Task icons. Collapsed until the app is in edit mode, so the text gets the full width.
+   visibility also keeps hidden icons away from the keyboard and screen readers. */
+.task-controls {
+  display: grid;
+  flex-shrink: 0;
+  grid-template-columns: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-columns 260ms cubic-bezier(0.2, 0, 0, 1), margin 260ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 200ms ease-out, visibility 260ms;
+}
+
+.task-controls > div {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Cancels the card's gap while collapsed */
+.task-controls-start {
+  margin-right: -8px;
+}
+
+[data-editing] .task-controls {
+  grid-template-columns: 1fr;
+  margin-right: 0;
+  opacity: 1;
+  visibility: visible;
+}
+
+/* Drawn inside the button, where the collapsing wrapper can't clip it */
+.task-controls button:focus-visible {
+  outline-offset: -2px;
+}
+
 /* The card following the pointer */
 .task-drag-overlay {
   box-shadow: 0 12px 28px -6px rgb(15 23 42 / 0.28), 0 4px 10px -4px rgb(15 23 42 / 0.16);

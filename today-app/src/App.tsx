@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { addDays, startOfDay } from 'date-fns'
 import type { Task } from './types'
 import { Header } from './components/Header'
+import { EditModeToggle } from './components/EditModeToggle'
 import { TabBar, type TabId } from './components/TabBar'
 import { TodayView } from './views/TodayView'
 import { TomorrowView } from './views/TomorrowView'
@@ -41,6 +42,8 @@ const getDateForTab = (tab: TabId): string | null => {
  */
 const AppContent = () => {
   const [activeTab, setActiveTab] = useState<TabId>('today')
+  // Task icons are hidden until asked for, and hidden again on every launch
+  const [isEditing, setIsEditing] = useState(false)
   const [isLinkModalOpen, setIsLinkModalOpen] = useState(false)
   const [isTimeTrackingOpen, setIsTimeTrackingOpen] = useState(false)
   const [isInsightsModalOpen, setIsInsightsModalOpen] = useState(false)
@@ -195,7 +198,7 @@ const AppContent = () => {
 
   return (
     <AiContextProvider userId={user?.id ?? null}>
-      <div className="min-h-screen bg-background">
+      <div className="min-h-screen bg-background" data-editing={isEditing || undefined}>
         <div className="mx-auto max-w-[600px] px-4 sm:px-6">
           <Header
             isLinked={isLinked}
@@ -221,6 +224,7 @@ const AppContent = () => {
             <main className="pb-24 pt-4">{isHydrated && renderView()}</main>
           </TaskDndProvider>
         </div>
+        <EditModeToggle isEditing={isEditing} onToggle={() => setIsEditing(prev => !prev)} />
         {/* Toast notifications - AC-4.3.4: bottom-center, AC-4.3.7: stacked */}
         <ToastContainer />
         {/* Time tracking modal - Story 1.1, 1.2, Epic 4 sync */}
