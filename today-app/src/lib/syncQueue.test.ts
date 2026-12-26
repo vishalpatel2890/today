@@ -1,5 +1,6 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { db, type SyncQueueItem } from './db'
+import { supabase, hasActiveSession } from './supabase'
 import {
   queueOperation,
   coalesceOperations,
@@ -10,6 +11,7 @@ import {
 
 // Mock supabase
 vi.mock('./supabase', () => ({
+  hasActiveSession: vi.fn(() => Promise.resolve(true)),
   supabase: {
     from: vi.fn(() => ({
       insert: vi.fn(() => Promise.resolve({ error: null })),
@@ -333,6 +335,123 @@ describe('syncQueue', () => {
 
       expect(result).toHaveProperty('conflicts')
       expect(typeof result.conflicts).toBe('number')
+    })
+  })
+  describe('processQueue resilience', () => {
+    type Reply = { error: { code: string; message: string } | null; status: number }
+    const OK: Reply = { error: null, status: 200 }
+    const OFFLINE: Reply = { error: { code: '', message: 'Failed to fetch' }, status: 0 }
+    const REJECTED: Reply = { error: { code: '23514', message: 'check failed' }, status: 400 }
+    const DUPLICATE: Reply = { error: { code: '23505', message: 'duplicate key' }, status: 409 }
+
+    const sent: { op: string; payload?: Record<string, unknown> }[] = []
+    let insertReply: (payload: Record<string, unknown>) => Reply | Promise<Reply>
+    let updateReply: () => Reply
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      sent.length = 0
+      insertReply = () => OK
+      updateReply = () => OK
+      const filtered = (reply: () => Reply) => ({ eq: () => ({ eq: async () => reply() }) })
+      vi.mocked(supabase.from).mockImplementation((() => ({
+        insert: async (payload: Record<string, unknown>) => {
+          sent.push({ op: 'INSERT', payload })
+          return insertReply(payload)
+        },
+        update: (payload: Record<string, unknown>) => {
+          sent.push({ op: 'UPDATE', payload })
+          return filtered(() => updateReply())
+        },
+        delete: () => {
+          sent.push({ op: 'DELETE' })
+          return filtered(() => OK)
+        },
+      })) as unknown as typeof supabase.from)
+    })
+
+    afterEach(() => {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    })
+
+    it('clears a task that was created and deleted before syncing', async () => {
+      await queueOperation('INSERT', 'tasks', 'a', { text: 'A' })
+      await queueOperation('DELETE', 'tasks', 'a', {})
+
+      await processQueue('user')
+
+      expect(sent).toEqual([])
+      expect(await getPendingCount()).toBe(0)
+    })
+
+    it('restores a task when its delete was undone', async () => {
+      await queueOperation('DELETE', 'tasks', 'a', {})
+      await queueOperation('INSERT', 'tasks', 'a', { text: 'A' })
+
+      await processQueue('user')
+
+      expect(sent.map(s => s.op)).toEqual(['INSERT'])
+      expect(await getPendingCount()).toBe(0)
+    })
+
+    it('updates the row when an earlier insert already got through', async () => {
+      insertReply = () => DUPLICATE
+      await queueOperation('INSERT', 'tasks', 'a', { text: 'A' })
+
+      const result = await processQueue('user')
+
+      expect(sent.map(s => s.op)).toEqual(['INSERT', 'UPDATE'])
+      expect(result.processed).toBe(1)
+      expect(await getPendingCount()).toBe(0)
+    })
+
+    it('never gives up on changes because of connection problems', async () => {
+      insertReply = () => OFFLINE
+      await queueOperation('INSERT', 'tasks', 'a', { text: 'A' })
+
+      for (let i = 0; i < 10; i++) {
+        expect((await processQueue('user')).willRetry).toBe(true)
+      }
+      expect(await getPendingCount()).toBe(1)
+
+      insertReply = () => OK
+      expect((await processQueue('user')).processed).toBe(1)
+      expect(await getPendingCount()).toBe(0)
+    })
+
+    it('sends the other changes when the server rejects one', async () => {
+      insertReply = payload => (payload.text === 'bad' ? REJECTED : OK)
+      await queueOperation('INSERT', 'tasks', 'bad', { text: 'bad' })
+      await queueOperation('INSERT', 'tasks', 'good', { text: 'good' })
+
+      expect((await processQueue('user')).processed).toBe(1)
+      expect((await db.syncQueue.toArray()).map(i => i.entityId)).toEqual(['bad'])
+    })
+
+    it('sends nothing without a session', async () => {
+      vi.mocked(hasActiveSession).mockResolvedValueOnce(false)
+      await queueOperation('INSERT', 'tasks', 'a', { text: 'A' })
+
+      expect((await processQueue('user')).willRetry).toBe(true)
+      expect(sent).toEqual([])
+      expect(await getPendingCount()).toBe(1)
+    })
+
+    it('sends each change once when runs overlap, including changes made meanwhile', async () => {
+      await queueOperation('INSERT', 'tasks', 'a', { text: 'A' })
+      insertReply = async payload => {
+        if (payload.text === 'A') {
+          await queueOperation('INSERT', 'tasks', 'b', { text: 'B' })
+          void processQueue('user')
+        }
+        return OK
+      }
+
+      await Promise.all([processQueue('user'), processQueue('user')])
+
+      expect(sent.map(s => s.payload?.text)).toEqual(['A', 'B'])
+      expect(await getPendingCount()).toBe(0)
     })
   })
 })

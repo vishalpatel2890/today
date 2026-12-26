@@ -136,20 +136,63 @@ body {
   animation: slideIn 200ms ease-out;
 }
 
-/* Task completion animation - fade out and slide left */
-@keyframes taskComplete {
-  from {
-    opacity: 1;
-    transform: translateX(0);
-  }
+/* A task row. Collapses to nothing when its task leaves, so the rows below slide up.
+   Spacing is padding rather than a gap so it collapses too. */
+.task-row {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.task-row-content {
+  min-height: 0;
+  min-width: 0;
+  padding-bottom: 8px;
+}
+
+.task-row[data-leaving] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition: grid-template-rows 200ms ease-in-out, opacity 150ms ease-out !important;
+}
+
+.task-row[data-leaving] .task-row-content {
+  overflow: hidden;
+  padding-bottom: 0;
+  transition: padding-bottom 200ms ease-in-out;
+}
+
+/* Long-press starts a drag, so it must not select text or open the callout menu */
+.task-card {
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The card following the pointer */
+.task-drag-overlay {
+  box-shadow: 0 12px 28px -6px rgb(15 23 42 / 0.28), 0 4px 10px -4px rgb(15 23 42 / 0.16);
+  animation: lift 150ms ease-out forwards;
+}
+
+@keyframes lift {
   to {
-    opacity: 0;
-    transform: translateX(-20px);
+    transform: rotate(1deg) scale(1.02);
   }
 }
 
-.animate-task-complete {
-  animation: taskComplete 300ms ease-out forwards;
+@keyframes check {
+  from {
+    transform: scale(0.6);
+  }
+  60% {
+    transform: scale(1.2);
+  }
+}
+
+.animate-check {
+  animation: check 180ms ease-out;
 }
 
 /* Modal fade-in animation for overlay */
@@ -200,22 +243,6 @@ body {
   }
 }
 
-/* Defer task slide-out animation - AC-3.4.2 */
-@keyframes deferSlideOut {
-  from {
-    opacity: 1;
-    transform: translateX(0);
-  }
-  to {
-    opacity: 0;
-    transform: translateX(-20px);
-  }
-}
-
-.animate-defer-slide-out {
-  animation: deferSlideOut 300ms ease-out forwards;
-}
-
 /* Toast animations - AC-4.3.6: Slide in from below, slide out to below */
 @keyframes toastSlideIn {
   from {
@@ -245,4 +272,18 @@ body {
 
 .animate-toast-out {
   animation: toastSlideOut 300ms ease-out forwards;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
 }

@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useCallback, useRef, useEffect, type ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useRef, useEffect, useMemo, type ReactNode } from 'react'
 
 /**
  * Toast message interface
@@ -10,17 +10,32 @@ export interface ToastMessage {
   type: 'success' | 'error'
   duration: number
   isExiting: boolean
+  /** Optional button, e.g. Undo. Pressing it also dismisses the toast. */
+  action?: ToastAction
 }
 
-interface ToastContextValue {
-  toasts: ToastMessage[]
-  addToast: (message: string, options?: { type?: 'success' | 'error'; duration?: number }) => void
+export interface ToastAction {
+  label: string
+  onClick: () => void
+}
+
+interface ToastOptions {
+  type?: 'success' | 'error'
+  duration?: number
+  action?: ToastAction
+}
+
+interface ToastActions {
+  addToast: (message: string, options?: ToastOptions) => void
   removeToast: (id: string) => void
 }
 
-const ToastContext = createContext<ToastContextValue | null>(null)
+// Two contexts, so components that only add toasts don't re-render when one appears
+const ToastActionsContext = createContext<ToastActions | null>(null)
+const ToastListContext = createContext<ToastMessage[]>([])
 
 const DEFAULT_DURATION = 3000 // AC-4.3.5: 3 seconds
+const ACTION_DURATION = 6000 // Longer when there is something to press
 const MAX_TOASTS = 3 // AC-4.3.7: Max 3 visible toasts
 const EXIT_ANIMATION_DURATION = 300 // 300ms for slide-out animation
 
@@ -64,11 +79,11 @@ export const ToastProvider = ({ children }: ToastProviderProps) => {
 
   const addToast = useCallback((
     message: string,
-    options?: { type?: 'success' | 'error'; duration?: number }
+    options?: ToastOptions
   ) => {
     const id = crypto.randomUUID()
     const type = options?.type ?? 'success'
-    const duration = options?.duration ?? DEFAULT_DURATION
+    const duration = options?.duration ?? (options?.action ? ACTION_DURATION : DEFAULT_DURATION)
 
     const newToast: ToastMessage = {
       id,
@@ -76,6 +91,7 @@ export const ToastProvider = ({ children }: ToastProviderProps) => {
       type,
       duration,
       isExiting: false,
+      action: options?.action,
     }
 
     setToasts(prev => {
@@ -102,21 +118,26 @@ export const ToastProvider = ({ children }: ToastProviderProps) => {
     timersRef.current.set(id, timer)
   }, [removeToast])
 
+  const actions = useMemo(() => ({ addToast, removeToast }), [addToast, removeToast])
+
   return (
-    <ToastContext.Provider value={{ toasts, addToast, removeToast }}>
-      {children}
-    </ToastContext.Provider>
+    <ToastActionsContext.Provider value={actions}>
+      <ToastListContext.Provider value={toasts}>{children}</ToastListContext.Provider>
+    </ToastActionsContext.Provider>
   )
 }
 
 /**
- * Hook to access toast context
+ * Hook to add and remove toasts
  * Usage: const { addToast } = useToast()
  */
-export const useToast = (): ToastContextValue => {
-  const context = useContext(ToastContext)
+export const useToast = (): ToastActions => {
+  const context = useContext(ToastActionsContext)
   if (!context) {
     throw new Error('useToast must be used within a ToastProvider')
   }
   return context
 }
+
+/** The toasts currently on screen */
+export const useToastList = (): ToastMessage[] => useContext(ToastListContext)

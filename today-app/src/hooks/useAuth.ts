@@ -1,10 +1,13 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { supabase } from '../lib/supabase'
+import { supabase, getStoredUser } from '../lib/supabase'
 import type { User } from '@supabase/supabase-js'
 import { clearAllTimeEntries, clearActiveSession } from '../lib/timeTrackingDb'
 
 export type LinkingStatus = 'idle' | 'sending' | 'sent' | 'error'
 export type OtpStatus = 'idle' | 'verifying' | 'verified' | 'error'
+
+/** Longest the UI waits for a first-time sign-in before opening local-only */
+const AUTH_LOADING_LIMIT_MS = 3000
 
 /**
  * Hook for anonymous authentication with Supabase
@@ -13,8 +16,9 @@ export type OtpStatus = 'idle' | 'verifying' | 'verified' | 'error'
  * Supports email linking for cross-device sync
  */
 export function useAuth() {
-  const [user, setUser] = useState<User | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
+  // Start from the persisted session so returning users never wait on the network
+  const [user, setUser] = useState<User | null>(getStoredUser)
+  const [isLoading, setIsLoading] = useState(user === null)
   const [error, setError] = useState<Error | null>(null)
   const [linkingStatus, setLinkingStatus] = useState<LinkingStatus>('idle')
   const [linkingError, setLinkingError] = useState<string | null>(null)
@@ -23,11 +27,15 @@ export function useAuth() {
   const [pendingEmail, setPendingEmail] = useState<string | null>(null)
 
   // Track previous user ID for detecting user changes
-  const previousUserIdRef = useRef<string | null>(null)
+  const previousUserIdRef = useRef<string | null>(user?.id ?? null)
 
   useEffect(() => {
+    let isInitializing = false
+
     // Get initial session
     const initAuth = async () => {
+      if (isInitializing) return
+      isInitializing = true
       try {
         const { data: { session } } = await supabase.auth.getSession()
 
@@ -36,6 +44,12 @@ export function useAuth() {
           setUser(session.user)
           if (import.meta.env.DEV) {
             console.log('[Today] Auth: existing session', session.user.id)
+          }
+        } else if (getStoredUser()) {
+          // The session exists but its token couldn't be refreshed right now. Keep the
+          // user: signing in anonymously here would replace their account.
+          if (import.meta.env.DEV) {
+            console.log('[Today] Auth: session refresh unavailable, using stored session')
           }
         } else {
           // No session, sign in anonymously
@@ -55,15 +69,27 @@ export function useAuth() {
         console.error('[Today] Auth error:', err)
         setError(err as Error)
       } finally {
+        isInitializing = false
         setIsLoading(false)
       }
     }
 
     initAuth()
 
+    const loadingLimit = setTimeout(() => setIsLoading(false), AUTH_LOADING_LIMIT_MS)
+
+    // First launch may have happened offline: sign in once there is a connection
+    const handleOnline = () => {
+      if (!previousUserIdRef.current) initAuth()
+    }
+    window.addEventListener('online', handleOnline)
+
     // Listen for auth state changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       async (event, session) => {
+        // Reported with no session when a token refresh fails temporarily; not a sign-out
+        if (event === 'INITIAL_SESSION' && !session && getStoredUser()) return
+
         const newUserId = session?.user?.id ?? null
         const previousUserId = previousUserIdRef.current
 
@@ -91,6 +117,8 @@ export function useAuth() {
     )
 
     return () => {
+      clearTimeout(loadingLimit)
+      window.removeEventListener('online', handleOnline)
       subscription.unsubscribe()
     }
   }, [])

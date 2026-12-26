@@ -36,8 +36,9 @@ export const TomorrowView = ({
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col">
       <TaskList
+        listId="tomorrow"
         tasks={tasks}
         categories={categories}
         onComplete={onCompleteTask}

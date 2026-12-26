@@ -1,99 +1,60 @@
 import { useReducer, useState, useCallback, useRef, useEffect } from 'react'
 import { startOfDay } from 'date-fns'
-import type { Task, AppState, TaskNotes } from '../types'
+import type { Task, TaskNotes } from '../types'
 import { loadState, saveState } from '../utils/storage'
-import { supabase } from '../lib/supabase'
-import { db, type LocalTask, type SyncStatus } from '../lib/db'
+import { supabase, hasActiveSession } from '../lib/supabase'
+import { db, type LocalTask } from '../lib/db'
 import { migrateFromLocalStorage, localTaskToTask } from '../lib/migration'
-import { queueOperation } from '../lib/syncQueue'
+import { queueOperation, onSyncEvent } from '../lib/syncQueue'
+import type { SortOrderChange } from '../lib/reorder'
 import type { TaskRow, CategoryRow } from '../types/database'
 import type { RealtimePostgresChangesPayload } from '@supabase/supabase-js'
+
+/** Editable task fields */
+type TaskChanges = Partial<Omit<Task, 'id' | 'createdAt'>>
 
 /**
  * Action types for task state management
  */
 type TaskAction =
-  | { type: 'ADD_TASK'; id: string; text: string; sortOrder: number }
-  | { type: 'COMPLETE_TASK'; id: string }
-  | { type: 'UNCOMPLETE_TASK'; id: string; deferredTo: string }
-  | { type: 'DELETE_TASK'; id: string }
-  | { type: 'DEFER_TASK'; id: string; deferredTo: string | null; category: string }
-  | { type: 'UPDATE_TASK'; id: string; text: string; deferredTo: string | null; category: string | null }
-  | { type: 'UPDATE_NOTES'; id: string; notes: TaskNotes | null }
-  | { type: 'LOAD_STATE'; tasks: Task[] }
-  | { type: 'SYNC_TASK'; task: Task }
+  | { type: 'PUT_TASK'; task: Task }
+  | { type: 'PATCH_TASKS'; patches: { id: string; changes: TaskChanges }[] }
   | { type: 'REMOVE_TASK'; id: string }
-  | { type: 'REORDER_TASK'; id: string; sortOrder: number }
+  /** Replace all tasks, except that ids in keepLocal stay exactly as they are now */
+  | { type: 'LOAD_STATE'; tasks: Task[]; keepLocal?: Set<string> }
 
 const initialState: Task[] = []
 
+const isSameTask = (a: Task, b: Task) => JSON.stringify(a) === JSON.stringify(b)
+
 const taskReducer = (state: Task[], action: TaskAction): Task[] => {
   switch (action.type) {
-    case 'ADD_TASK':
-      return [
-        ...state,
-        {
-          id: action.id,
-          text: action.text.trim(),
-          createdAt: new Date().toISOString(),
-          deferredTo: startOfDay(new Date()).toISOString(),
-          category: null,
-          completedAt: null,
-          notes: null,
-          sortOrder: action.sortOrder,
-        },
-      ]
-    case 'COMPLETE_TASK':
+    case 'PUT_TASK': {
+      const existing = state.find(t => t.id === action.task.id)
+      if (!existing) return [...state, action.task]
+      if (isSameTask(existing, action.task)) return state
+      return state.map(t => (t.id === action.task.id ? action.task : t))
+    }
+    case 'PATCH_TASKS': {
+      const changesById = new Map(action.patches.map(p => [p.id, p.changes]))
       return state.map(task =>
-        task.id === action.id
-          ? { ...task, completedAt: new Date().toISOString() }
-          : task
+        changesById.has(task.id) ? { ...task, ...changesById.get(task.id) } : task
       )
-    case 'UNCOMPLETE_TASK':
-      return state.map(task =>
-        task.id === action.id
-          ? { ...task, completedAt: null, deferredTo: action.deferredTo }
-          : task
-      )
-    case 'DELETE_TASK':
+    }
     case 'REMOVE_TASK':
       return state.filter(task => task.id !== action.id)
-    case 'DEFER_TASK':
-      return state.map(task =>
-        task.id === action.id
-          ? { ...task, deferredTo: action.deferredTo, category: action.category }
-          : task
-      )
-    case 'UPDATE_TASK':
-      return state.map(task =>
-        task.id === action.id
-          ? { ...task, text: action.text.trim(), deferredTo: action.deferredTo, category: action.category }
-          : task
-      )
-    case 'UPDATE_NOTES':
-      return state.map(task =>
-        task.id === action.id
-          ? { ...task, notes: action.notes }
-          : task
-      )
-    case 'LOAD_STATE':
-      return action.tasks
-    case 'SYNC_TASK': {
-      // Update or add task from remote
-      const exists = state.find(t => t.id === action.task.id)
-      if (exists) {
-        return state.map(t => t.id === action.task.id ? action.task : t)
-      }
-      return [...state, action.task]
+    case 'LOAD_STATE': {
+      const { tasks, keepLocal = new Set() } = action
+      const currentById = new Map(state.map(t => [t.id, t]))
+      const loaded = tasks
+        .filter(t => !keepLocal.has(t.id))
+        .map(t => {
+          // Reuse unchanged objects so their cards don't re-render on every refetch
+          const current = currentById.get(t.id)
+          return current && isSameTask(current, t) ? current : t
+        })
+      return [...loaded, ...state.filter(t => keepLocal.has(t.id))]
     }
-    case 'REORDER_TASK':
-      return state.map(task =>
-        task.id === action.id
-          ? { ...task, sortOrder: action.sortOrder }
-          : task
-      )
-    default:
-      return state
   }
 }
 
@@ -111,62 +72,62 @@ const rowToTask = (row: TaskRow): Task => ({
   sortOrder: row.sort_order ?? Date.parse(row.created_at),
 })
 
+const COLUMN_BY_FIELD = {
+  text: 'text',
+  deferredTo: 'deferred_to',
+  category: 'category',
+  completedAt: 'completed_at',
+  notes: 'notes',
+  sortOrder: 'sort_order',
+} as const satisfies Record<keyof TaskChanges, keyof TaskRow>
+
+/** Column values for a set of changed fields */
+const changesToColumns = (changes: TaskChanges) =>
+  Object.fromEntries(
+    Object.entries(changes).map(([field, value]) => [
+      COLUMN_BY_FIELD[field as keyof TaskChanges],
+      value,
+    ])
+  )
+
+/** Column values for a complete task */
+const taskToColumns = ({ id, createdAt, ...fields }: Task) => ({
+  id,
+  created_at: createdAt,
+  ...changesToColumns(fields),
+})
+
 /**
  * Convert Task to LocalTask for IndexedDB storage
  */
 const taskToLocalTask = (
   task: Task,
   userId: string,
-  syncStatus: SyncStatus = 'pending'
-): LocalTask => ({
-  id: task.id,
-  user_id: userId,
-  text: task.text,
-  created_at: task.createdAt,
-  deferred_to: task.deferredTo,
-  category: task.category,
-  completed_at: task.completedAt,
-  updated_at: new Date().toISOString(),
-  notes: task.notes,
-  sort_order: task.sortOrder,
-  _syncStatus: syncStatus,
-  _localUpdatedAt: new Date().toISOString(),
-})
-
-/**
- * Save a task to IndexedDB with sync status tracking
- */
-const saveTaskToIndexedDB = async (
-  task: Task,
-  userId: string,
-  syncStatus: SyncStatus = 'pending'
-): Promise<void> => {
-  try {
-    const localTask = taskToLocalTask(task, userId, syncStatus)
-    await db.tasks.put(localTask)
-    if (import.meta.env.DEV) {
-      console.log('[Today] IndexedDB: saved task', { id: task.id, syncStatus })
-    }
-  } catch (error) {
-    if (import.meta.env.DEV) {
-      console.error('[Today] IndexedDB: failed to save task', error)
-    }
+  syncStatus: LocalTask['_syncStatus']
+): LocalTask => {
+  const now = new Date().toISOString()
+  return {
+    id: task.id,
+    user_id: userId,
+    text: task.text,
+    created_at: task.createdAt,
+    deferred_to: task.deferredTo,
+    category: task.category,
+    completed_at: task.completedAt,
+    updated_at: now,
+    notes: task.notes,
+    sort_order: task.sortOrder,
+    _syncStatus: syncStatus,
+    _localUpdatedAt: now,
   }
 }
 
-/**
- * Delete a task from IndexedDB
- */
-const deleteTaskFromIndexedDB = async (taskId: string): Promise<void> => {
+/** Run an IndexedDB write; the app keeps working from memory if storage is unavailable */
+const tryLocalWrite = async (write: () => Promise<unknown>): Promise<void> => {
   try {
-    await db.tasks.delete(taskId)
-    if (import.meta.env.DEV) {
-      console.log('[Today] IndexedDB: deleted task', { id: taskId })
-    }
+    await write()
   } catch (error) {
-    if (import.meta.env.DEV) {
-      console.error('[Today] IndexedDB: failed to delete task', error)
-    }
+    console.error('[Today] IndexedDB: write failed', error)
   }
 }
 
@@ -175,25 +136,66 @@ const deleteTaskFromIndexedDB = async (taskId: string): Promise<void> => {
  */
 const loadTasksFromIndexedDB = async (userId: string): Promise<Task[]> => {
   try {
-    let localTasks: LocalTask[]
-    if (userId) {
-      localTasks = await db.tasks.where('user_id').equals(userId).toArray()
-    } else {
-      // For anonymous users, get all tasks (including those with empty user_id)
-      localTasks = await db.tasks.toArray()
-    }
+    // For anonymous users, get all tasks (including those with empty user_id)
+    const localTasks = userId
+      ? await db.tasks.where('user_id').equals(userId).toArray()
+      : await db.tasks.toArray()
     return localTasks.map(localTaskToTask)
   } catch (error) {
-    if (import.meta.env.DEV) {
-      console.error('[Today] IndexedDB: failed to load tasks', error)
-    }
+    console.error('[Today] IndexedDB: failed to load tasks', error)
     return []
   }
 }
 
 /**
+ * Tasks created before any user existed (first launch while offline) have no owner.
+ * Hand them to the user who signed in, and queue them so they reach the server.
+ */
+const adoptUnownedTasks = async (userId: string): Promise<void> => {
+  await tryLocalWrite(async () => {
+    const unowned = await db.tasks.where('user_id').equals('').toArray()
+    for (const row of unowned) {
+      await queueOperation('INSERT', 'tasks', row.id, taskToColumns(localTaskToTask(row)))
+      await db.tasks.update(row.id, { user_id: userId, _syncStatus: 'pending' })
+    }
+  })
+}
+
+/** Tasks with changes that haven't reached the server yet */
+const getQueuedTaskIds = async (): Promise<Set<string>> => {
+  const items = await db.syncQueue.filter(item => item.table === 'tasks').toArray()
+  return new Set(items.map(item => item.entityId))
+}
+
+/** Fetch every task. The API caps the rows per response, so this reads page by page. */
+const fetchAllTasks = async (userId: string): Promise<Task[]> => {
+  const PAGE_SIZE = 1000
+  const rows: TaskRow[] = []
+
+  while (true) {
+    const { data, error, count } = await supabase
+      .from('tasks')
+      .select('*', { count: 'exact' })
+      .eq('user_id', userId)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(rows.length, rows.length + PAGE_SIZE - 1)
+
+    if (error) throw error
+    rows.push(...(data ?? []))
+    if (!data?.length || rows.length >= (count ?? 0)) return rows.map(rowToTask)
+  }
+}
+
+const REFETCH_INTERVAL_MS = 5000
+const BACKUP_DELAY_MS = 500
+
+/**
  * Custom hook for managing task state with IndexedDB storage,
- * Supabase sync, and localStorage backup
+ * Supabase sync, and localStorage backup.
+ *
+ * Every change takes the same path: update the UI, write to IndexedDB, then add to
+ * the sync queue (useSyncQueue sends it). Nothing the user does waits on the network.
  */
 export const useTasks = (userId: string | null) => {
   const [tasks, dispatch] = useReducer(taskReducer, initialState)
@@ -201,143 +203,170 @@ export const useTasks = (userId: string | null) => {
   const [newTaskIds, setNewTaskIds] = useState<Set<string>>(new Set())
   const [storageError, setStorageError] = useState<Error | null>(null)
   const [isHydrated, setIsHydrated] = useState(false)
-  const [isSyncing, setIsSyncing] = useState(false)
-  const timeoutRefs = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
-  // Fetch data from Supabase
-  const fetchFromSupabase = useCallback(async (uid: string) => {
+  // Latest values for callbacks, which stay referentially stable for memoized cards
+  const tasksRef = useRef(tasks)
+  const categoriesRef = useRef(categories)
+  useEffect(() => {
+    tasksRef.current = tasks
+    categoriesRef.current = categories
+  }, [tasks, categories])
+
+  // When each task was last changed on this device. Remote data requested before that
+  // moment is out of date for the task and must not overwrite it.
+  const lastLocalChangeRef = useRef<Map<string, number>>(new Map())
+  const unsavedCountRef = useRef<Map<string, number>>(new Map())
+
+  /**
+   * Persist a local change and queue it for sync, marking the tasks as
+   * locally modified until the queue has taken over that role.
+   */
+  const persistChange = useCallback(async (ids: string[], write: () => Promise<void>) => {
+    const unsaved = unsavedCountRef.current
+    for (const id of ids) {
+      lastLocalChangeRef.current.set(id, Date.now())
+      unsaved.set(id, (unsaved.get(id) ?? 0) + 1)
+    }
     try {
-      setIsSyncing(true)
-
-      // Fetch tasks and categories in parallel
-      const [tasksResult, categoriesResult] = await Promise.all([
-        supabase.from('tasks').select('*').eq('user_id', uid).order('created_at', { ascending: true }),
-        supabase.from('categories').select('*').eq('user_id', uid).order('created_at', { ascending: true }),
-      ])
-
-      if (tasksResult.error) throw tasksResult.error
-      if (categoriesResult.error) throw categoriesResult.error
-
-      const remoteTasks = (tasksResult.data || []).map(rowToTask)
-      const remoteCategories = (categoriesResult.data || []).map((c: CategoryRow) => c.name)
-
-      dispatch({ type: 'LOAD_STATE', tasks: remoteTasks })
-      setCategories(remoteCategories)
-
-      // Save remote tasks to IndexedDB with 'synced' status
-      for (const task of remoteTasks) {
-        await saveTaskToIndexedDB(task, uid, 'synced')
-      }
-
-      if (import.meta.env.DEV) {
-        console.log('[Today] Synced from Supabase', {
-          tasks: remoteTasks.length,
-          categories: remoteCategories.length
-        })
-      }
-
-      return { tasks: remoteTasks, categories: remoteCategories }
-    } catch (err) {
-      console.error('[Today] Supabase fetch error:', err)
-      return null
+      await write()
     } finally {
-      setIsSyncing(false)
+      for (const id of ids) {
+        const count = (unsaved.get(id) ?? 1) - 1
+        if (count > 0) unsaved.set(id, count)
+        else unsaved.delete(id)
+      }
     }
   }, [])
 
-  // Initial data load - now uses IndexedDB with migration
+  const fetchFromSupabase = useCallback(async (uid: string, isCancelled: () => boolean) => {
+    try {
+      // Without a session the server answers with zero rows rather than an error
+      if (!(await hasActiveSession(uid))) return
+
+      const startedAt = Date.now()
+      const queuedAtStart = await getQueuedTaskIds()
+
+      const [remoteTasks, categoriesResult] = await Promise.all([
+        fetchAllTasks(uid),
+        supabase.from('categories').select('*').eq('user_id', uid).order('created_at', { ascending: true }),
+      ])
+      if (categoriesResult.error) throw categoriesResult.error
+
+      const queueItems = await db.syncQueue.toArray()
+      if (isCancelled()) return
+
+      const keepLocal = new Set([...queuedAtStart, ...unsavedCountRef.current.keys()])
+      const remoteCategories = (categoriesResult.data ?? []).map((c: CategoryRow) => c.name)
+      for (const item of queueItems) {
+        if (item.table === 'tasks') keepLocal.add(item.entityId)
+        if (item.table === 'categories' && item.operation === 'INSERT') {
+          const { name } = JSON.parse(item.payload) as { name: string }
+          if (!remoteCategories.includes(name)) remoteCategories.push(name)
+        }
+      }
+      for (const [id, changedAt] of lastLocalChangeRef.current) {
+        if (changedAt >= startedAt) keepLocal.add(id)
+      }
+
+      dispatch({ type: 'LOAD_STATE', tasks: remoteTasks, keepLocal })
+      setCategories(remoteCategories)
+
+      // Mirror the server in IndexedDB, including removals made on other devices
+      await tryLocalWrite(() =>
+        db.transaction('rw', db.tasks, async () => {
+          const remoteIds = new Set(remoteTasks.map(t => t.id))
+          await db.tasks
+            .where('user_id')
+            .equals(uid)
+            .filter(t => t._syncStatus === 'synced' && !remoteIds.has(t.id) && !keepLocal.has(t.id))
+            .delete()
+          await db.tasks.bulkPut(
+            remoteTasks.filter(t => !keepLocal.has(t.id)).map(t => taskToLocalTask(t, uid, 'synced'))
+          )
+        })
+      )
+    } catch (err) {
+      console.error('[Today] Supabase fetch error:', err)
+    }
+  }, [])
+
+  // Initial data load: show local data first, then refresh from the server
   useEffect(() => {
+    let cancelled = false
+
     const initData = async () => {
+      const startedAt = Date.now()
       const effectiveUserId = userId || ''
 
-      // Step 1: Run migration from localStorage to IndexedDB (if needed)
-      const migrationResult = await migrateFromLocalStorage(effectiveUserId)
-      if (import.meta.env.DEV && migrationResult.taskCount > 0) {
-        console.log('[Today] Migrated tasks from localStorage to IndexedDB:', migrationResult.taskCount)
-      }
+      await migrateFromLocalStorage(effectiveUserId)
+      if (userId) await adoptUnownedTasks(userId)
 
-      // Step 2: Load from IndexedDB for immediate display
       const idbTasks = await loadTasksFromIndexedDB(effectiveUserId)
-      if (idbTasks.length > 0) {
-        dispatch({ type: 'LOAD_STATE', tasks: idbTasks })
-        if (import.meta.env.DEV) {
-          console.log('[Today] Hydrated from IndexedDB', { tasks: idbTasks.length })
-        }
-      } else {
-        // Fallback: Try localStorage if IndexedDB is empty (graceful degradation)
-        const savedState = loadState()
-        if (savedState && savedState.tasks.length > 0) {
-          dispatch({ type: 'LOAD_STATE', tasks: savedState.tasks })
-          setCategories(savedState.categories)
-          if (import.meta.env.DEV) {
-            console.log('[Today] Fallback: Hydrated from localStorage', {
-              tasks: savedState.tasks.length,
-              categories: savedState.categories.length
-            })
-          }
-        }
-      }
+      if (cancelled) return
 
-      // Step 3: Fetch from Supabase if authenticated (source of truth when online)
-      if (userId) {
-        await fetchFromSupabase(userId)
+      // localStorage holds the categories, and is the fallback if IndexedDB is empty
+      const backup = loadState()
+      const localTasks = idbTasks.length > 0 ? idbTasks : backup?.tasks ?? []
+      if (localTasks.length > 0) {
+        const keepLocal = new Set<string>()
+        for (const [id, changedAt] of lastLocalChangeRef.current) {
+          if (changedAt >= startedAt) keepLocal.add(id)
+        }
+        dispatch({ type: 'LOAD_STATE', tasks: localTasks, keepLocal })
       }
-
+      if (backup) {
+        setCategories(prev => (prev.length > 0 ? prev : backup.categories))
+      }
       setIsHydrated(true)
+
+      if (userId) await fetchFromSupabase(userId, () => cancelled)
     }
 
     initData()
+    return () => {
+      cancelled = true
+    }
   }, [userId, fetchFromSupabase])
 
-  // Refetch data when app becomes visible (PWA reopened, tab focused, etc.)
-  // Debounced to prevent excessive API calls when switching tabs frequently
+  // Refetch when the app is reopened, refocused or reconnected, and when the
+  // sync queue found a newer version on the server
   useEffect(() => {
     if (!userId) return
 
-    let lastSyncTime = 0
-    const SYNC_DEBOUNCE_MS = 5000 // Only sync if 5+ seconds since last sync
+    let cancelled = false
+    let lastFetchTime = 0
 
-    const triggerSync = () => {
+    const refetch = () => {
       const now = Date.now()
-      if (now - lastSyncTime < SYNC_DEBOUNCE_MS) {
-        if (import.meta.env.DEV) {
-          console.log('[Today] Sync debounced - too recent')
-        }
-        return
-      }
-
-      if (navigator.onLine) {
-        lastSyncTime = now
-        if (import.meta.env.DEV) {
-          console.log('[Today] Auto-sync triggered')
-        }
-        fetchFromSupabase(userId)
-      }
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return
+      if (now - lastFetchTime < REFETCH_INTERVAL_MS) return
+      lastFetchTime = now
+      fetchFromSupabase(userId, () => cancelled)
     }
 
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        triggerSync()
-      }
-    }
-
-    // Also sync when window regains focus (for desktop browsers)
-    const handleFocus = () => {
-      triggerSync()
-    }
-
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-    window.addEventListener('focus', handleFocus)
+    const unsubscribe = onSyncEvent(event => {
+      if (event === 'conflict') fetchFromSupabase(userId, () => cancelled)
+    })
+    document.addEventListener('visibilitychange', refetch)
+    window.addEventListener('focus', refetch)
+    window.addEventListener('online', refetch)
 
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
-      window.removeEventListener('focus', handleFocus)
+      cancelled = true
+      unsubscribe()
+      document.removeEventListener('visibilitychange', refetch)
+      window.removeEventListener('focus', refetch)
+      window.removeEventListener('online', refetch)
     }
   }, [userId, fetchFromSupabase])
 
   // Real-time subscription for cross-device sync
   useEffect(() => {
     if (!userId) return
+
+    // Echoes of our own earlier edits must not undo a newer edit that is still on its way
+    const hasLocalChanges = async (id: string) =>
+      unsavedCountRef.current.has(id) || (await getQueuedTaskIds()).has(id)
 
     const channel = supabase
       .channel('tasks-changes')
@@ -350,22 +379,18 @@ export const useTasks = (userId: string | null) => {
           filter: `user_id=eq.${userId}`,
         },
         async (payload: RealtimePostgresChangesPayload<TaskRow>) => {
-          if (import.meta.env.DEV) {
-            console.log('[Today] Realtime task change:', payload.eventType)
-          }
+          const receivedAt = Date.now()
+          const id = (payload.eventType === 'DELETE' ? payload.old : payload.new).id
+          if (!id || (await hasLocalChanges(id))) return
+          if ((lastLocalChangeRef.current.get(id) ?? 0) >= receivedAt) return
 
-          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          if (payload.eventType === 'DELETE') {
+            dispatch({ type: 'REMOVE_TASK', id })
+            await tryLocalWrite(() => db.tasks.delete(id))
+          } else {
             const task = rowToTask(payload.new as TaskRow)
-            dispatch({ type: 'SYNC_TASK', task })
-            // Update IndexedDB with synced status
-            await saveTaskToIndexedDB(task, userId, 'synced')
-          } else if (payload.eventType === 'DELETE') {
-            const old = payload.old as { id?: string }
-            if (old.id) {
-              dispatch({ type: 'REMOVE_TASK', id: old.id })
-              // Remove from IndexedDB
-              await deleteTaskFromIndexedDB(old.id)
-            }
+            dispatch({ type: 'PUT_TASK', task })
+            await tryLocalWrite(() => db.tasks.put(taskToLocalTask(task, userId, 'synced')))
           }
         }
       )
@@ -378,21 +403,12 @@ export const useTasks = (userId: string | null) => {
           filter: `user_id=eq.${userId}`,
         },
         (payload: RealtimePostgresChangesPayload<CategoryRow>) => {
-          if (import.meta.env.DEV) {
-            console.log('[Today] Realtime category change:', payload.eventType)
-          }
-
           if (payload.eventType === 'INSERT') {
-            const cat = payload.new as CategoryRow
-            setCategories(prev => {
-              if (prev.includes(cat.name)) return prev
-              return [...prev, cat.name]
-            })
+            const { name } = payload.new
+            setCategories(prev => (prev.includes(name) ? prev : [...prev, name]))
           } else if (payload.eventType === 'DELETE') {
-            const old = payload.old as { name?: string }
-            if (old.name) {
-              setCategories(prev => prev.filter(c => c !== old.name))
-            }
+            const { name } = payload.old
+            if (name) setCategories(prev => prev.filter(c => c !== name))
           }
         }
       )
@@ -403,404 +419,162 @@ export const useTasks = (userId: string | null) => {
     }
   }, [userId])
 
-  // Save to localStorage after every change (backup for graceful degradation)
+  // Back up to localStorage. Serializing every task is slow and blocks the UI, so bursts
+  // of changes are combined; IndexedDB already has each change by then.
   useEffect(() => {
     if (!isHydrated) return
 
-    const state: AppState = { tasks, categories }
-    const result = saveState(state)
+    const save = () => {
+      const result = saveState({ tasks, categories })
+      setStorageError(result.success ? null : result.error ?? null)
+    }
+    const timer = setTimeout(save, BACKUP_DELAY_MS)
+    window.addEventListener('pagehide', save)
 
-    if (!result.success && result.error) {
-      setStorageError(result.error)
-    } else {
-      setStorageError(null)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('pagehide', save)
     }
   }, [tasks, categories, isHydrated])
 
-  const addTask = useCallback(async (text: string) => {
-    const id = crypto.randomUUID()
-    const trimmedText = text.trim()
-    const effectiveUserId = userId || ''
-    const now = new Date().toISOString()
-    // Use timestamp-based sortOrder for new tasks (places at end when sorted)
-    const sortOrder = Date.now()
+  /** Add a task, or put a deleted one back */
+  const insertTask = useCallback((task: Task) => {
+    dispatch({ type: 'PUT_TASK', task })
 
-    // Optimistic local update
+    return persistChange([task.id], async () => {
+      await tryLocalWrite(() =>
+        db.tasks.put(taskToLocalTask(task, userId || '', userId ? 'pending' : 'synced'))
+      )
+      if (userId) await queueOperation('INSERT', 'tasks', task.id, taskToColumns(task))
+    })
+  }, [userId, persistChange])
+
+  const patchTasks = useCallback((patches: { id: string; changes: TaskChanges }[]) => {
+    dispatch({ type: 'PATCH_TASKS', patches })
+
+    return persistChange(patches.map(p => p.id), async () => {
+      for (const { id, changes } of patches) {
+        const columns = changesToColumns(changes)
+        // Only the changed fields, so quick successive edits can't overwrite each other
+        await tryLocalWrite(() =>
+          db.tasks.update(id, {
+            ...columns,
+            _syncStatus: userId ? 'pending' : 'synced',
+            _localUpdatedAt: new Date().toISOString(),
+          })
+        )
+        if (userId) await queueOperation('UPDATE', 'tasks', id, columns)
+      }
+    })
+  }, [userId, persistChange])
+
+  const addTask = useCallback((text: string) => {
+    const id = crypto.randomUUID()
+
     setNewTaskIds(prev => new Set(prev).add(id))
-    const timeoutId = setTimeout(() => {
+    setTimeout(() => {
       setNewTaskIds(prev => {
         const next = new Set(prev)
         next.delete(id)
         return next
       })
-      timeoutRefs.current.delete(id)
     }, 250)
-    timeoutRefs.current.set(id, timeoutId)
 
-    dispatch({ type: 'ADD_TASK', id, text: trimmedText, sortOrder })
-
-    // Create the task object for storage
-    const todayDate = startOfDay(new Date()).toISOString()
-    const newTask: Task = {
+    // Timestamp-based, but always after existing tasks (a reorder can go past "now")
+    const highest = tasksRef.current.reduce((max, t) => Math.max(max, t.sortOrder), 0)
+    return insertTask({
       id,
-      text: trimmedText,
-      createdAt: now,
-      deferredTo: todayDate,
+      text: text.trim(),
+      createdAt: new Date().toISOString(),
+      deferredTo: startOfDay(new Date()).toISOString(),
       category: null,
       completedAt: null,
       notes: null,
-      sortOrder,
-    }
+      sortOrder: Math.max(Date.now(), highest + 1),
+    })
+  }, [insertTask])
 
-    // Save to IndexedDB immediately with 'pending' sync status
-    await saveTaskToIndexedDB(newTask, effectiveUserId, userId ? 'pending' : 'synced')
+  const completeTask = useCallback(
+    (id: string) => patchTasks([{ id, changes: { completedAt: new Date().toISOString() } }]),
+    [patchTasks]
+  )
 
-    // Sync to Supabase (or queue if offline)
-    if (userId) {
-      const payload = {
+  /** Bring a completed task back into Today */
+  const uncompleteTask = useCallback(
+    (id: string) =>
+      patchTasks([{
         id,
-        user_id: userId,
-        text: trimmedText,
-        created_at: now,
-        deferred_to: todayDate,
-        sort_order: sortOrder,
-      }
+        changes: { completedAt: null, deferredTo: startOfDay(new Date()).toISOString() },
+      }]),
+    [patchTasks]
+  )
 
-      if (navigator.onLine) {
-        // Online: try to sync immediately
-        const { error } = await supabase.from('tasks').insert(payload)
-        if (error) {
-          console.error('[Today] Failed to sync add task:', error)
-          // Queue for retry
-          await queueOperation('INSERT', 'tasks', id, payload)
-        } else {
-          // Update sync status to 'synced'
-          await saveTaskToIndexedDB(newTask, userId, 'synced')
-        }
-      } else {
-        // Offline: queue for later sync
-        await queueOperation('INSERT', 'tasks', id, payload)
-        if (import.meta.env.DEV) {
-          console.log('[Today] Offline: queued add task', { id })
-        }
-      }
-    }
-  }, [userId])
+  /** Take back a completion: the task returns to where it was */
+  const undoCompleteTask = useCallback(
+    (id: string) => patchTasks([{ id, changes: { completedAt: null } }]),
+    [patchTasks]
+  )
 
-  const completeTask = useCallback(async (id: string) => {
-    const completedAt = new Date().toISOString()
-    const effectiveUserId = userId || ''
-    dispatch({ type: 'COMPLETE_TASK', id })
+  const deleteTask = useCallback((id: string) => {
+    dispatch({ type: 'REMOVE_TASK', id })
 
-    // Find the task to update in IndexedDB
-    const task = tasks.find(t => t.id === id)
-    if (task) {
-      const updatedTask = { ...task, completedAt }
-      await saveTaskToIndexedDB(updatedTask, effectiveUserId, userId ? 'pending' : 'synced')
-    }
+    return persistChange([id], async () => {
+      await tryLocalWrite(() => db.tasks.delete(id))
+      if (userId) await queueOperation('DELETE', 'tasks', id, {})
+    })
+  }, [userId, persistChange])
 
-    if (userId) {
-      const payload = { completed_at: completedAt }
+  const updateTask = useCallback(
+    (id: string, text: string, deferredTo: string | null, category: string | null) =>
+      patchTasks([{ id, changes: { text: text.trim(), deferredTo, category } }]),
+    [patchTasks]
+  )
 
-      if (navigator.onLine) {
-        const { error } = await supabase
-          .from('tasks')
-          .update(payload)
-          .eq('id', id)
-          .eq('user_id', userId)
-        if (error) {
-          console.error('[Today] Failed to sync complete task:', error)
-          // Queue for retry
-          await queueOperation('UPDATE', 'tasks', id, payload)
-        } else if (task) {
-          // Update sync status to 'synced'
-          await saveTaskToIndexedDB({ ...task, completedAt }, userId, 'synced')
-        }
-      } else {
-        // Offline: queue for later sync
-        await queueOperation('UPDATE', 'tasks', id, payload)
-        if (import.meta.env.DEV) {
-          console.log('[Today] Offline: queued complete task', { id })
-        }
-      }
-    }
-  }, [userId, tasks])
+  const updateNotes = useCallback(
+    (id: string, notes: TaskNotes | null) => patchTasks([{ id, changes: { notes } }]),
+    [patchTasks]
+  )
 
-  const uncompleteTask = useCallback(async (id: string) => {
-    const deferredTo = startOfDay(new Date()).toISOString()
-    const effectiveUserId = userId || ''
-    dispatch({ type: 'UNCOMPLETE_TASK', id, deferredTo })
-
-    // Find the task to update in IndexedDB
-    const task = tasks.find(t => t.id === id)
-    if (task) {
-      const updatedTask = { ...task, completedAt: null, deferredTo }
-      await saveTaskToIndexedDB(updatedTask, effectiveUserId, userId ? 'pending' : 'synced')
-    }
-
-    if (userId) {
-      const payload = { completed_at: null, deferred_to: deferredTo }
-
-      if (navigator.onLine) {
-        const { error } = await supabase
-          .from('tasks')
-          .update(payload)
-          .eq('id', id)
-          .eq('user_id', userId)
-        if (error) {
-          console.error('[Today] Failed to sync uncomplete task:', error)
-          // Queue for retry
-          await queueOperation('UPDATE', 'tasks', id, payload)
-        } else if (task) {
-          // Update sync status to 'synced'
-          await saveTaskToIndexedDB({ ...task, completedAt: null, deferredTo }, userId, 'synced')
-        }
-      } else {
-        // Offline: queue for later sync
-        await queueOperation('UPDATE', 'tasks', id, payload)
-        if (import.meta.env.DEV) {
-          console.log('[Today] Offline: queued uncomplete task', { id })
-        }
-      }
-    }
-  }, [userId, tasks])
-
-  const deleteTask = useCallback(async (id: string) => {
-    dispatch({ type: 'DELETE_TASK', id })
-
-    // Delete from IndexedDB
-    await deleteTaskFromIndexedDB(id)
-
-    if (userId) {
-      if (navigator.onLine) {
-        const { error } = await supabase
-          .from('tasks')
-          .delete()
-          .eq('id', id)
-          .eq('user_id', userId)
-        if (error) {
-          console.error('[Today] Failed to sync delete task:', error)
-          // Queue for retry
-          await queueOperation('DELETE', 'tasks', id, {})
-        }
-      } else {
-        // Offline: queue for later sync
-        // Note: DELETE operations discard pending UPDATEs in coalesceOperations
-        await queueOperation('DELETE', 'tasks', id, {})
-        if (import.meta.env.DEV) {
-          console.log('[Today] Offline: queued delete task', { id })
-        }
-      }
-    }
-  }, [userId])
-
-  const deferTask = useCallback(async (id: string, deferredTo: string | null, category: string) => {
-    const effectiveUserId = userId || ''
-    dispatch({ type: 'DEFER_TASK', id, deferredTo, category })
-
-    // Find and update task in IndexedDB
-    const task = tasks.find(t => t.id === id)
-    if (task) {
-      const updatedTask = { ...task, deferredTo, category }
-      await saveTaskToIndexedDB(updatedTask, effectiveUserId, userId ? 'pending' : 'synced')
-    }
-
-    if (userId) {
-      const payload = { deferred_to: deferredTo, category }
-
-      if (navigator.onLine) {
-        const { error } = await supabase
-          .from('tasks')
-          .update(payload)
-          .eq('id', id)
-          .eq('user_id', userId)
-        if (error) {
-          console.error('[Today] Failed to sync defer task:', error)
-          // Queue for retry
-          await queueOperation('UPDATE', 'tasks', id, payload)
-        } else if (task) {
-          await saveTaskToIndexedDB({ ...task, deferredTo, category }, userId, 'synced')
-        }
-      } else {
-        // Offline: queue for later sync
-        await queueOperation('UPDATE', 'tasks', id, payload)
-        if (import.meta.env.DEV) {
-          console.log('[Today] Offline: queued defer task', { id })
-        }
-      }
-    }
-  }, [userId, tasks])
-
-  const updateTask = useCallback(async (id: string, text: string, deferredTo: string | null, category: string | null) => {
-    const effectiveUserId = userId || ''
-    const trimmedText = text.trim()
-    dispatch({ type: 'UPDATE_TASK', id, text, deferredTo, category })
-
-    // Find and update task in IndexedDB
-    const task = tasks.find(t => t.id === id)
-    if (task) {
-      const updatedTask = { ...task, text: trimmedText, deferredTo, category }
-      await saveTaskToIndexedDB(updatedTask, effectiveUserId, userId ? 'pending' : 'synced')
-    }
-
-    if (userId) {
-      const payload = { text: trimmedText, deferred_to: deferredTo, category }
-
-      if (navigator.onLine) {
-        const { error } = await supabase
-          .from('tasks')
-          .update(payload)
-          .eq('id', id)
-          .eq('user_id', userId)
-        if (error) {
-          console.error('[Today] Failed to sync update task:', error)
-          // Queue for retry
-          await queueOperation('UPDATE', 'tasks', id, payload)
-        } else if (task) {
-          await saveTaskToIndexedDB({ ...task, text: trimmedText, deferredTo, category }, userId, 'synced')
-        }
-      } else {
-        // Offline: queue for later sync
-        await queueOperation('UPDATE', 'tasks', id, payload)
-        if (import.meta.env.DEV) {
-          console.log('[Today] Offline: queued update task', { id })
-        }
-      }
-    }
-  }, [userId, tasks])
-
-  const updateNotes = useCallback(async (id: string, notes: TaskNotes | null) => {
-    const effectiveUserId = userId || ''
-    dispatch({ type: 'UPDATE_NOTES', id, notes })
-
-    // Find and update task in IndexedDB
-    const task = tasks.find(t => t.id === id)
-    if (task) {
-      const updatedTask = { ...task, notes }
-      await saveTaskToIndexedDB(updatedTask, effectiveUserId, userId ? 'pending' : 'synced')
-    }
-
-    if (userId) {
-      const payload = { notes }
-
-      if (navigator.onLine) {
-        const { error } = await supabase
-          .from('tasks')
-          .update(payload)
-          .eq('id', id)
-          .eq('user_id', userId)
-        if (error) {
-          console.error('[Today] Failed to sync update notes:', error)
-          // Queue for retry
-          await queueOperation('UPDATE', 'tasks', id, payload)
-        } else if (task) {
-          await saveTaskToIndexedDB({ ...task, notes }, userId, 'synced')
-        }
-      } else {
-        // Offline: queue for later sync
-        await queueOperation('UPDATE', 'tasks', id, payload)
-        if (import.meta.env.DEV) {
-          console.log('[Today] Offline: queued update notes', { id })
-        }
-      }
-    }
-  }, [userId, tasks])
-
-  /**
-   * Reorder a task by updating its sortOrder
-   * Uses fractional indexing for efficient reordering
-   */
-  const reorderTask = useCallback(async (id: string, newSortOrder: number) => {
-    const effectiveUserId = userId || ''
-
-    // Optimistic update
-    dispatch({ type: 'REORDER_TASK', id, sortOrder: newSortOrder })
-
-    // Find the task to update in IndexedDB
-    const task = tasks.find(t => t.id === id)
-    if (task) {
-      const updatedTask = { ...task, sortOrder: newSortOrder }
-      await saveTaskToIndexedDB(updatedTask, effectiveUserId, userId ? 'pending' : 'synced')
-    }
-
-    if (userId) {
-      const payload = { sort_order: newSortOrder }
-
-      if (navigator.onLine) {
-        const { error } = await supabase
-          .from('tasks')
-          .update(payload)
-          .eq('id', id)
-          .eq('user_id', userId)
-        if (error) {
-          console.error('[Today] Failed to sync reorder task:', error)
-          // Queue for retry
-          await queueOperation('UPDATE', 'tasks', id, payload)
-        } else if (task) {
-          await saveTaskToIndexedDB({ ...task, sortOrder: newSortOrder }, userId, 'synced')
-        }
-      } else {
-        // Offline: queue for later sync
-        await queueOperation('UPDATE', 'tasks', id, payload)
-        if (import.meta.env.DEV) {
-          console.log('[Today] Offline: queued reorder task', { id })
-        }
-      }
-    }
-  }, [userId, tasks])
+  /** Apply new positions, as calculated by computeReorder */
+  const reorderTasks = useCallback(
+    (changes: SortOrderChange[]) =>
+      patchTasks(changes.map(({ id, sortOrder }) => ({ id, changes: { sortOrder } }))),
+    [patchTasks]
+  )
 
   const addCategory = useCallback(async (name: string) => {
     const trimmedName = name.trim()
     if (!trimmedName) return
 
     // Check for duplicate
-    if (categories.some(cat => cat.toLowerCase() === trimmedName.toLowerCase())) {
-      return
-    }
+    const isDuplicate = categoriesRef.current.some(
+      cat => cat.toLowerCase() === trimmedName.toLowerCase()
+    )
+    if (isDuplicate) return
 
     setCategories(prev => [...prev, trimmedName])
 
     if (userId) {
-      const categoryId = crypto.randomUUID()
-      const payload = {
-        id: categoryId,
-        user_id: userId,
-        name: trimmedName,
-      }
-
-      if (navigator.onLine) {
-        const { error } = await supabase.from('categories').insert(payload)
-        if (error) {
-          console.error('[Today] Failed to sync add category:', error)
-          // Queue for retry
-          await queueOperation('INSERT', 'categories', categoryId, payload)
-        }
-      } else {
-        // Offline: queue for later sync
-        await queueOperation('INSERT', 'categories', categoryId, payload)
-        if (import.meta.env.DEV) {
-          console.log('[Today] Offline: queued add category', { name: trimmedName })
-        }
-      }
+      const id = crypto.randomUUID()
+      await queueOperation('INSERT', 'categories', id, { id, user_id: userId, name: trimmedName })
     }
-  }, [userId, categories])
+  }, [userId])
 
   return {
     tasks,
     categories,
     addTask,
+    insertTask,
     completeTask,
     uncompleteTask,
+    undoCompleteTask,
     deleteTask,
-    deferTask,
     updateTask,
     updateNotes,
-    reorderTask,
+    reorderTasks,
     addCategory,
     newTaskIds,
-    dispatch,
     storageError,
     isHydrated,
-    isSyncing,
   }
 }

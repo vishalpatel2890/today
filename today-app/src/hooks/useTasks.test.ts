@@ -10,6 +10,7 @@ beforeEach(() => {
 
 // Mock Supabase to prevent actual network calls
 vi.mock('../lib/supabase', () => ({
+  hasActiveSession: () => Promise.resolve(false),
   supabase: {
     from: () => ({
       select: () => ({
@@ -115,7 +116,7 @@ describe('useTasks', () => {
     })
   })
 
-  describe('reorderTask', () => {
+  describe('reorderTasks', () => {
     it('should update sortOrder of reordered task', async () => {
       const { result } = renderHook(() => useTasks(null))
 
@@ -138,7 +139,7 @@ describe('useTasks', () => {
 
       // Reorder the task
       await act(async () => {
-        await result.current.reorderTask(taskId, newSortOrder)
+        await result.current.reorderTasks([{ id: taskId, sortOrder: newSortOrder }])
       })
 
       // Verify sortOrder was updated

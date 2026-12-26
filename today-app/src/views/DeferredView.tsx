@@ -101,7 +101,8 @@ export const DeferredView = ({
       {sortedCategories.map((category) => (
         <CategorySection
           key={category}
-          category={category}
+          label={category}
+          category={tasksByCategory[category][0].category}
           tasks={tasksByCategory[category]}
           isExpanded={expandedCategories.has(category)}
           onToggle={() => toggleCategory(category)}

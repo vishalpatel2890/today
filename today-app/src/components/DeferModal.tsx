@@ -47,16 +47,18 @@ export const UpdateModal = ({ task, categories, isOpen, onClose, onCreateCategor
       }
       // Initialize category
       setSelectedCategory(task.category)
-      // Focus text input
-      setTimeout(() => textInputRef.current?.focus(), 100)
     }
-  }, [isOpen, task])
+    // Only when opening: a background sync replaces `task`, which must not reset the form
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen])
 
-  // Update button enabled when text is not empty
-  const canUpdate = taskText.trim().length > 0
+  // Update button enabled when text is not empty and "Pick date" has a date
+  const isDateMissing = dateOption === 'pick-date' && !selectedDate
+  const canUpdate = taskText.trim().length > 0 && !isDateMissing
 
   // Handle update action
-  const handleUpdate = () => {
+  const handleUpdate = (e: React.FormEvent) => {
+    e.preventDefault()
     if (!canUpdate) return
     onUpdate(taskText.trim(), selectedDate, selectedCategory)
     onClose()
@@ -116,9 +118,14 @@ export const UpdateModal = ({ task, categories, isOpen, onClose, onCreateCategor
   return (
     <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/50 data-[state=open]:animate-fade-in" />
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50 data-[state=open]:animate-fade-in" />
         <Dialog.Content
-          className="fixed left-0 right-0 z-50 w-full rounded-t-2xl bg-surface p-6 shadow-lg focus:outline-none data-[state=open]:animate-slide-up bottom-0 md:left-1/2 md:right-auto md:-translate-x-1/2 md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-md md:rounded-lg"
+          className="fixed left-0 right-0 z-50 w-full rounded-t-2xl bg-surface p-6 shadow-lg focus:outline-none data-[state=open]:animate-slide-up bottom-0 md:left-1/2 md:right-auto md:-translate-x-1/2 md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-md md:rounded-lg max-h-[90dvh] overflow-y-auto"
+          aria-describedby={undefined}
+          onOpenAutoFocus={(e) => {
+            e.preventDefault()
+            textInputRef.current?.focus()
+          }}
         >
           <div className="flex items-center justify-between mb-4">
             <Dialog.Title className="font-display text-lg font-semibold text-foreground">
@@ -135,14 +142,15 @@ export const UpdateModal = ({ task, categories, isOpen, onClose, onCreateCategor
             </Dialog.Close>
           </div>
 
-          <div>
+          <form onSubmit={handleUpdate}>
             {/* Task Name Input */}
             <div className="mb-4">
-              <label className="block text-sm font-medium text-foreground mb-2">
+              <label htmlFor="update-task-text" className="block text-sm font-medium text-foreground mb-2">
                 Task
               </label>
               <input
                 ref={textInputRef}
+                id="update-task-text"
                 type="text"
                 value={taskText}
                 onChange={(e) => setTaskText(e.target.value)}
@@ -235,20 +243,19 @@ export const UpdateModal = ({ task, categories, isOpen, onClose, onCreateCategor
                 Cancel
               </button>
               <button
-                type="button"
-                onClick={handleUpdate}
+                type="submit"
                 disabled={!canUpdate}
                 className={`flex-1 py-2 px-4 text-sm font-medium rounded-md bg-primary text-white transition-colors ${
                   canUpdate
                     ? 'hover:bg-primary/90 cursor-pointer'
                     : 'opacity-50 cursor-not-allowed'
                 }`}
-                title={canUpdate ? 'Update task' : 'Enter task name'}
+                title={canUpdate ? 'Update task' : isDateMissing ? 'Pick a date' : 'Enter task name'}
               >
                 Update
               </button>
             </div>
-          </div>
+          </form>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

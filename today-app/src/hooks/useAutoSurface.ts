@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { isToday, isTomorrow, isPast, startOfDay, parseISO, isValid } from 'date-fns'
 import type { Task } from '../types'
+import { useCurrentDay } from './useCurrentDay'
 
 /**
  * Auto-surfacing hook for date-based task filtering
@@ -18,7 +19,9 @@ export const useAutoSurface = (tasks: Task[]): {
   tomorrowTasks: Task[]
   deferredTasks: Task[]
 } => {
-  // Memoize for performance - only recalculate when tasks change
+  const currentDay = useCurrentDay()
+
+  // Memoize for performance - only recalculate when tasks or the date change
   // Performance target: < 5ms per tech-spec
   const { todayTasks, tomorrowTasks, deferredTasks } = useMemo(() => {
     if (import.meta.env.DEV) {
@@ -71,7 +74,8 @@ export const useAutoSurface = (tasks: Task[]): {
     }
 
     return { todayTasks: today, tomorrowTasks: tomorrow, deferredTasks: deferred }
-  }, [tasks])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- isToday() etc. read the date
+  }, [tasks, currentDay])
 
   return { todayTasks, tomorrowTasks, deferredTasks }
 }

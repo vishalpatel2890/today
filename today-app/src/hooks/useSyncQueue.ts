@@ -1,150 +1,87 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { processQueue, getPendingCount, setConflictCallback, type SyncResult } from '../lib/syncQueue'
+import { useLiveQuery } from 'dexie-react-hooks'
+import {
+  processQueue,
+  getPendingCount,
+  setConflictCallback,
+  onSyncEvent,
+  type SyncResult,
+} from '../lib/syncQueue'
 import { useToast } from '../contexts/ToastContext'
 
 /**
- * Hook for managing the offline sync queue
+ * Hook that drives the sync queue. Mount it once.
  *
  * Provides:
- * - pendingCount: Number of operations waiting to sync
- * - isSyncing: Whether the queue is currently being processed
- * - lastSyncResult: Result of the last sync attempt
- * - triggerSync: Manually trigger queue processing
+ * - pendingCount: Number of operations waiting to sync (always live)
+ * - isSyncing: Whether a catch-up sync is running (startup or reconnect)
+ * - lastSyncResult: Result of the last catch-up sync
+ * - triggerSync: Manually trigger a catch-up sync
  *
- * Automatically processes the queue when:
- * - Component mounts and device is online
- * - Device comes back online after being offline
+ * The queue is processed:
+ * - As soon as an operation is queued, quietly in the background
+ * - On mount and when the device comes back online
  *
  * AC-7.4.5: Registers conflict callback for toast notifications
  */
 export function useSyncQueue(userId: string | null) {
   const { addToast } = useToast()
-  const addToastRef = useRef(addToast)
-  addToastRef.current = addToast
+  const pendingCount = useLiveQuery(getPendingCount, [], 0)
+  const [isSyncing, setIsSyncing] = useState(false)
+  const [lastSyncResult, setLastSyncResult] = useState<SyncResult | null>(null)
+  const isSyncingRef = useRef(false)
 
   // Register conflict callback for toast notifications (AC-7.4.5)
   useEffect(() => {
-    setConflictCallback((message: string) => {
-      addToastRef.current(message, { type: 'success' })
-    })
+    setConflictCallback((message: string) => addToast(message))
+    return () => setConflictCallback(null)
+  }, [addToast])
 
-    return () => {
-      setConflictCallback(null)
-    }
-  }, [])
-  const [pendingCount, setPendingCount] = useState(0)
-  const [isSyncing, setIsSyncing] = useState(false)
-  const [lastSyncResult, setLastSyncResult] = useState<SyncResult | null>(null)
-
-  /**
-   * Update the pending count from IndexedDB
-   */
-  const refreshPendingCount = useCallback(async () => {
-    try {
-      const count = await getPendingCount()
-      setPendingCount(count)
-    } catch (error) {
-      if (import.meta.env.DEV) {
-        console.error('[Today] useSyncQueue: failed to get pending count', error)
-      }
-    }
-  }, [])
-
-  /**
-   * Process the sync queue
-   */
   const triggerSync = useCallback(async () => {
-    if (!userId || isSyncing) {
-      return null
-    }
+    if (!userId || isSyncingRef.current) return null
 
+    isSyncingRef.current = true
     setIsSyncing(true)
-
     try {
       const result = await processQueue(userId)
       setLastSyncResult(result)
-      await refreshPendingCount()
-
       // AC-4.1.10: Show toast if any items failed to sync
-      if (result.failed > 0 || result.remaining > 0) {
-        addToastRef.current('Sync failed. Will retry automatically.', { type: 'error' })
+      if (result.willRetry) {
+        addToast('Sync failed. Will retry automatically.', { type: 'error' })
       }
-
-      if (import.meta.env.DEV) {
-        console.log('[Today] useSyncQueue: sync complete', result)
-      }
-
       return result
     } catch (error) {
-      // AC-4.1.10: Show toast on sync error
-      addToastRef.current('Sync failed. Will retry automatically.', { type: 'error' })
-
-      if (import.meta.env.DEV) {
-        console.error('[Today] useSyncQueue: sync failed', error)
-      }
+      console.error('[Today] useSyncQueue: sync failed', error)
+      addToast('Sync failed. Will retry automatically.', { type: 'error' })
       return null
     } finally {
+      isSyncingRef.current = false
       setIsSyncing(false)
     }
-  }, [userId, isSyncing, refreshPendingCount])
+  }, [userId, addToast])
 
-  /**
-   * Handle device coming online
-   */
-  const handleOnline = useCallback(async () => {
-    if (import.meta.env.DEV) {
-      console.log('[Today] useSyncQueue: device online, triggering sync')
-    }
-    await triggerSync()
+  // Send new operations right away
+  useEffect(() => {
+    if (!userId) return
+
+    return onSyncEvent(event => {
+      if (event === 'dropped') {
+        addToast("Some changes couldn't be saved to the cloud.", { type: 'error' })
+      } else if (event === 'queued' && navigator.onLine) {
+        processQueue(userId).catch(error => {
+          console.error('[Today] useSyncQueue: background sync failed', error)
+        })
+      }
+    })
+  }, [userId, addToast])
+
+  // Catch up on mount and when coming back online
+  useEffect(() => {
+    if (navigator.onLine) triggerSync()
+
+    window.addEventListener('online', triggerSync)
+    return () => window.removeEventListener('online', triggerSync)
   }, [triggerSync])
 
-  /**
-   * Handle device going offline - just update the count
-   */
-  const handleOffline = useCallback(async () => {
-    if (import.meta.env.DEV) {
-      console.log('[Today] useSyncQueue: device offline')
-    }
-    await refreshPendingCount()
-  }, [refreshPendingCount])
-
-  // Initial count on mount
-  useEffect(() => {
-    refreshPendingCount()
-  }, [refreshPendingCount])
-
-  // Process queue on mount if online and we have a userId
-  useEffect(() => {
-    if (userId && navigator.onLine) {
-      triggerSync()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId]) // Intentionally only depend on userId to run once on auth
-
-  // Listen for online/offline events
-  useEffect(() => {
-    window.addEventListener('online', handleOnline)
-    window.addEventListener('offline', handleOffline)
-
-    return () => {
-      window.removeEventListener('online', handleOnline)
-      window.removeEventListener('offline', handleOffline)
-    }
-  }, [handleOnline, handleOffline])
-
-  // Refresh count periodically while syncing (to catch queue changes)
-  useEffect(() => {
-    if (!isSyncing) return
-
-    const interval = setInterval(refreshPendingCount, 1000)
-    return () => clearInterval(interval)
-  }, [isSyncing, refreshPendingCount])
-
-  return {
-    pendingCount,
-    isSyncing,
-    lastSyncResult,
-    triggerSync,
-    refreshPendingCount,
-  }
+  return { pendingCount, isSyncing, lastSyncResult, triggerSync }
 }

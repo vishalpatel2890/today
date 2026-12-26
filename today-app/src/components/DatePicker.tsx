@@ -23,7 +23,9 @@ interface DatePickerProps {
 }
 
 export const DatePicker = ({ selectedDate, onSelect, minDate }: DatePickerProps) => {
-  const [currentMonth, setCurrentMonth] = useState(minDate || new Date())
+  const [currentMonth, setCurrentMonth] = useState(() =>
+    selectedDate ? parseISO(selectedDate) : minDate || new Date()
+  )
 
   const monthStart = startOfMonth(currentMonth)
   const monthEnd = endOfMonth(currentMonth)
