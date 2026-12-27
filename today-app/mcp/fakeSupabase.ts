@@ -1,6 +1,6 @@
 /** In-memory stand-in for the Supabase endpoints the MCP server uses (tests only) */
 export type Row = Record<string, unknown> & { id?: string }
-type Table = 'tasks' | 'categories' | 'time_entries' | 'active_timers'
+type Table = 'tasks' | 'categories' | 'time_entries' | 'active_timers' | 'task_context'
 
 export const USER_ID = '11111111-1111-4111-8111-111111111111'
 export const EMAIL = 'me@example.com'
@@ -14,7 +14,11 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
   })
 
 export const createFakeSupabase = (maxRows = 1000) => {
-  const tables: Record<Table, Row[]> = { tasks: [], categories: [], time_entries: [], active_timers: [] }
+  const tables: Record<Table, Row[]> = { tasks: [], categories: [], time_entries: [], active_timers: [], task_context: [] }
+  const app = { name: 'Claude' as string | null }
+  // Like the database trigger: every write gets a new version, even within a millisecond
+  let version = 0
+  const nextVersion = () => new Date(Date.UTC(2026, 0, 1) + version++).toISOString().replace('Z', '+00:00')
   const user = { id: USER_ID, email: EMAIL, is_anonymous: false, user_metadata: { time_zone: TIME_ZONE } as Record<string, unknown> }
 
   const handle = async (request: Request): Promise<Response> => {
@@ -28,6 +32,7 @@ export const createFakeSupabase = (maxRows = 1000) => {
     }
     if (!isSignedIn) return json({ code: 'PGRST301', message: 'JWT invalid' }, 401)
 
+    if (name === 'rpc') return json(app.name)
     const table = tables[name as Table]
     const wantsObject = request.headers.get('accept')?.includes('vnd.pgrst.object')
     const respond = (rows: Row[], status: number, headers = {}) => {
@@ -41,13 +46,16 @@ export const createFakeSupabase = (maxRows = 1000) => {
     }
 
     if (request.method === 'POST') {
+      const conflictColumns = url.searchParams.get('on_conflict')?.split(',')
+      const existing = conflictColumns && table.find(row => conflictColumns.every(column => row[column] === body[column]))
+      if (existing) return respond([Object.assign(existing, body, { updated_at: nextVersion() })], 200)
       if (table.some(row => (name === 'active_timers' ? row.user_id === body.user_id : row.id === body.id))) {
         return json({ code: '23505', message: 'duplicate key' }, 409)
       }
       if (name === 'time_entries' && body.task_id && !tables.tasks.some(t => t.id === body.task_id)) {
         return json({ code: '23503', message: 'foreign key violation' }, 409)
       }
-      const row = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...body }
+      const row = { id: crypto.randomUUID(), created_at: new Date().toISOString(), updated_at: nextVersion(), ...body }
       table.push(row)
       return respond([row], 201)
     }
@@ -56,7 +64,7 @@ export const createFakeSupabase = (maxRows = 1000) => {
       [...url.searchParams].every(([column, value]) => !value.startsWith('eq.') || row[column] === value.slice(3))
     )
     if (request.method === 'PATCH') {
-      rows.forEach(row => Object.assign(row, body))
+      rows.forEach(row => Object.assign(row, body, name === 'tasks' && { updated_at: nextVersion() }))
       return respond(rows, 200)
     }
     if (request.method === 'DELETE') {
@@ -79,5 +87,5 @@ export const createFakeSupabase = (maxRows = 1000) => {
   }
 
   const fetch: typeof globalThis.fetch = (input, init) => handle(new Request(input, init))
-  return { tables, user, fetch, handle }
+  return { tables, user, app, fetch, handle }
 }

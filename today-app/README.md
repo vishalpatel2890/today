@@ -14,8 +14,8 @@ the app. The server stores no credentials.
 
 ### One-time setup in Supabase
 
-1. **SQL Editor**: run the files in `supabase/migrations` in order. They create the table for the
-   running timer; without it, the app keeps timers on the device they were started on.
+1. **SQL Editor**: run the files in `supabase/migrations` in order. They create the tables for the
+   running timer and AI context, and the lookup of the connected app's name.
 2. **Authentication > URL Configuration**: the Site URL must be the app's address, without a slash at
    the end.
 3. **Authentication > OAuth Server**: turn it on, set the authorization path to `/oauth/consent`, and
@@ -38,11 +38,18 @@ one. An app you allow can read and change everything in your account.
 | Area | Tools |
 | --- | --- |
 | Tasks | `list_tasks` `get_task` `add_task` `update_task` `complete_task` `restore_task` `delete_task` `reorder_task` |
-| Notes | `set_notes` `check_item` |
+| Notes | `add_checklist_items` `check_item` |
+| AI context | `set_task_context` |
 | Categories | `list_categories` `add_category` |
 | Timer | `get_timer` `start_timer` `stop_timer` |
 | Time entries | `list_time_entries` `add_time_entry` `update_time_entry` `delete_time_entry` `get_time_insights` |
 | Account | `get_account` |
+
+### Notes and AI context
+
+Notes are the user's own. Tools can only add unticked items at the end, or tick an item, and start over
+if the notes changed in the meantime. What an AI tool writes itself goes in the task's context, one
+entry per tool, labelled with the name the tool registered with.
 
 ### Limits
 

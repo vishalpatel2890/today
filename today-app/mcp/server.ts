@@ -9,7 +9,8 @@ import { registerTimeTools } from './timeTools'
 
 const INSTRUCTIONS = `Manage the user's Today app: tasks, notes, categories and time tracking.
 Tasks are shown in Today (due today or overdue), Tomorrow or Deferred (later, or no date) depending only on their date.
-Tools take ids: find a task with list_tasks (it has a search) before changing it. Changes sync to the user's devices.`
+Tools take ids: find a task with list_tasks (it has a search) before changing it. Changes sync to the user's devices.
+A task's notes belong to the user. What you want to remember about a task goes in its context, with set_task_context.`
 
 /** An MCP server acting for one signed-in user */
 export const createServer = (supabase: TodayClient, user: User): McpServer => {
