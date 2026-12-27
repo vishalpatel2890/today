@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import X from 'lucide-react/dist/esm/icons/x'
 import Check from 'lucide-react/dist/esm/icons/check'
+import ChartColumn from 'lucide-react/dist/esm/icons/chart-column'
 import Plus from 'lucide-react/dist/esm/icons/plus'
 import { isToday, isPast, startOfDay, parseISO, isValid, format } from 'date-fns'
 import { TaskSelector, type SelectedTask } from './TaskSelector'
@@ -16,6 +17,10 @@ import type { TimeEntry } from '../../types/timeTracking'
 interface TimeTrackingModalProps {
   isOpen: boolean
   onClose: () => void
+  /** Shows a button that switches to time insights */
+  onOpenInsights?: () => void
+  /** Called when a timer starts or stops, here or on another device, even while closed */
+  onTrackingChange?: (isTracking: boolean) => void
   tasks: Task[]
   /** User ID for syncing time entries (Epic 4) */
   userId: string | null
@@ -99,7 +104,7 @@ const ElapsedTimeDisplay = ({ startTime }: { startTime: string }) => {
  * Source: notes/sprint-artifacts/tech-spec-epic-1.md#AC2, AC3, AC6
  * Source: notes/sprint-artifacts/tech-spec-manual-time-entry.md
  */
-export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId, onTimerConflict }: TimeTrackingModalProps) => {
+export const TimeTrackingModal = ({ isOpen, onClose, onOpenInsights, onTrackingChange, tasks, userId, onTimerConflict }: TimeTrackingModalProps) => {
   // Track mode state
   const [selectedTask, setSelectedTask] = useState<SelectedTask | null>(null)
   const [lastEntry, setLastEntry] = useState<TimeEntry | null>(null)
@@ -127,6 +132,10 @@ export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId, onTimerConfl
 
   const { activeSession, isTracking, isLoading, startTracking, stopTracking } =
     useTimeTracking(trackingOptions)
+
+  useEffect(() => {
+    onTrackingChange?.(isTracking)
+  }, [isTracking, onTrackingChange])
 
   // Derive modal state from tracking state and local state
   const [explicitState, setExplicitState] = useState<'feedback' | 'manual' | null>(null)
@@ -388,6 +397,17 @@ export const TimeTrackingModal = ({ isOpen, onClose, tasks, userId, onTimerConfl
               {modalState === 'manual' ? 'Add Time Entry' : 'Time Tracking'}
             </Dialog.Title>
             <div className="flex items-center gap-1">
+              {onOpenInsights && modalState !== 'manual' && (
+                <button
+                  type="button"
+                  onClick={onOpenInsights}
+                  className="rounded-full p-1 text-muted-foreground hover:bg-surface-muted hover:text-foreground transition-colors"
+                  aria-label="View time insights"
+                  title="View insights"
+                >
+                  <ChartColumn className="h-5 w-5" />
+                </button>
+              )}
               {/* Manual entry button - only visible in idle state */}
               {modalState === 'idle' && (
                 <button
